@@ -37,7 +37,7 @@ export default function Kitchen() {
     toast('New KOT received', 'alert');
     // Print one ticket at a time so they never interleave.
     // A network kitchen printer already gets every KOT from the counter PC; this prints on the kitchen's own printer.
-    if (autoPrint && (!me?.restaurant.settings.hasKotPrinter || getDevicePrinter()?.kots)) printing.current = printing.current.then(() => printKot(p.kotId)).catch(() => toast('Could not print KOT', 'err'));
+    if (autoPrint && (!me?.restaurant.settings.hasKotPrinter || getDevicePrinter()?.kots)) printing.current = printing.current.then(() => printKot(p.kotId)).catch((e) => toast(`Could not print KOT: ${e?.message ?? e}`, 'err'));
   });
   useEffect(() => { const t = setInterval(reload, 60000); return () => clearInterval(t); }, [reload]);
 

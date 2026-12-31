@@ -115,7 +115,7 @@ Platform admin: `/platform` with an email login. There is no default admin; it i
 
 - **Network (LAN/Wi-Fi) ESC/POS printer**: put its IP in Settings. The desktop app on the counter PC (same Wi-Fi) is the print station and prints every KOT and bill.
 - **Printer on a phone or tablet** (Android app → *Printer*): pair a Bluetooth printer in the phone's Bluetooth settings, or plug in a USB printer, or enter a Wi-Fi printer's IP. Bills (and optionally KOTs) print straight from that device.
-- **USB printer on a PC**: set it as the default printer; the desktop app prints to it without a dialog.
+- **USB printer on a PC**: install its driver, then pick it in the desktop app under *Printer* (or set it as the default printer); the desktop app prints to it without a dialog.
 
 ## Tests
 
