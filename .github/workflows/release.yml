@@ -11,6 +11,10 @@ on:
       version:
         description: 'Version (e.g. 0.3.0)'
         required: true
+      publish:
+        description: 'Publish the release (untick to only test the Android build)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -31,19 +35,33 @@ jobs:
       - run: npm ci
       - name: Build APK
         working-directory: mobile
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          YORMENU_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          YORMENU_KEYSTORE: ${{ runner.temp }}/yormenu-release.p12
+          # Certificate of the permanent YorMenu key (public). Never change it: phones would refuse the update.
+          CERT_SHA256: e9520aa0cbe63c9189c88557125f263fe019722413f32bf6f9261755a7dbeb65
         run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::The ANDROID_KEYSTORE_BASE64 secret is missing"; exit 1; }
+          trap 'rm -f "$YORMENU_KEYSTORE"' EXIT
+          echo "$KEYSTORE_BASE64" | base64 -d > "$YORMENU_KEYSTORE"
           # GitHub's Ubuntu machines come with the Android SDK; ANDROID_HOME is already set.
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           V="${VERSION#v}"
           CODE=$(echo "$V" | awk -F. '{ printf "%d", $1*10000 + $2*100 + $3 }')
           npx cap sync android
-          cd android && chmod +x gradlew && ./gradlew assembleDebug -PversionName="$V" -PversionCode="$CODE"
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/YorMenu-Android.apk"
+          cd android && chmod +x gradlew && ./gradlew assembleRelease -PversionName="$V" -PversionCode="$CODE"
+          APK=app/build/outputs/apk/release/app-release.apk
+          SIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          "$SIGNER" verify --print-certs "$APK" | tee /tmp/certs.txt
+          grep -qi "SHA-256 digest: $CERT_SHA256" /tmp/certs.txt || { echo "::error::The APK is not signed with the permanent YorMenu key"; exit 1; }
+          cp "$APK" "$GITHUB_WORKSPACE/YorMenu-Android.apk"
       - uses: actions/upload-artifact@v4
         with: { name: android, path: YorMenu-Android.apk }
 
   desktop:
     name: Desktop (${{ matrix.name }})
+    if: github.event_name == 'push' || inputs.publish
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +102,7 @@ jobs:
 
   publish:
     name: Publish release
+    if: github.event_name == 'push' || inputs.publish
     needs: [android, desktop]
     runs-on: ubuntu-latest
     steps:

@@ -140,7 +140,7 @@ docs/     Setup guide.
 
 - WhatsApp sends via a `wa.me` link the cashier taps. Fully automatic sending needs a WhatsApp Business API account.
 - Telugu/Hindi cover navigation, table states and main buttons; other screens are still English.
-- The APK is debug-signed and the Mac app ad-hoc signed (no Apple notarisation); Windows shows a SmartScreen warning. Sign them before wide rollout.
+- The Mac app is ad-hoc signed (no Apple notarisation); Windows shows a SmartScreen warning. Sign them before wide rollout.
 - Subscription payments are confirmed by hand (UPI + UTR). Automatic payments need a payment gateway account (e.g. Razorpay).
 - Without internet the apps can't take orders. Firestore keeps the last screens visible; actions need a connection.
 - Free-plan MVP: no report emails, PDF reports or licence file uploads yet (see docs/SETUP.md).

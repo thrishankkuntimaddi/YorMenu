@@ -16,8 +16,23 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // The permanent YorMenu key. Android only installs an update signed with the same key as the installed app.
+    // It is never in this project: the release workflow gives its place and password in the environment.
+    def keystorePath = System.getenv("YORMENU_KEYSTORE")
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storeType "pkcs12"
+                storePassword System.getenv("YORMENU_KEYSTORE_PASSWORD")
+                keyAlias "yormenu"
+                keyPassword System.getenv("YORMENU_KEYSTORE_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
+            if (keystorePath) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

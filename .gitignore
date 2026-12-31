@@ -12,3 +12,8 @@ mobile/YorMenu.apk
 *-debug.log
 .DS_Store
 .firebase/
+
+# Signing keys never belong in this public project
+*.p12
+*.jks
+*.keystore

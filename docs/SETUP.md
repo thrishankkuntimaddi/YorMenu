@@ -64,6 +64,8 @@ at your `poelys.com` DNS provider. HTTPS is automatic. Also add the domain under
 ## Apps
 
 - **Android:** `npm run apk` → `mobile/YorMenu.apk` (opens the live site, works on mobile data or Wi-Fi).
+- **Android signing key:** releases are signed with one permanent key, kept in the GitHub secrets `ANDROID_KEYSTORE_BASE64` and
+  `ANDROID_KEYSTORE_PASSWORD` (the owner has the backup, outside this project). Never replace it, or phones refuse the update.
 - **Desktop (counter PC):** `npm run desktop:win` / `desktop:mac`. Same live app, plus the print station.
 - **GitHub Releases:** push a tag (`git tag v0.3.0 && git push origin v0.3.0`); `.github/workflows/release.yml`
   builds and publishes `YorMenu-Android.apk`, `YorMenu-Windows-Setup.exe`, `YorMenu-Mac-AppleSilicon.dmg`,
