@@ -68,13 +68,13 @@ export function PrinterProblem({ message, onFixed }: { message: string; onFixed?
             {(stillStopped || (st?.crashes ?? 0) > 0) && <button className="btn" disabled={busy} onClick={() => start('clear')}>Delete stuck print jobs and start</button>}
           </div>
           <div className="small muted">Windows will ask "Do you want to allow this app to make changes?". Choose <b>Yes</b> (an administrator password may be needed). YorMenu then also sets Windows to switch printing back on by itself whenever it stops.</div>
-          {!!st?.crashes && <div className="callout"><b>It crashed {st.crashes} time{st.crashes === 1 ? '' : 's'} in the last 7 days{st.culprit ? <> because of <code>{st.culprit}</code></> : ''}.</b> {st.culprit && !/^(ntdll|kernelbase|ucrtbase|spoolsv|localspl)/i.test(st.culprit) ? 'That file belongs to a printer driver. Remove that driver in Windows and install the right one for this printer.' : 'Usually an old printer driver or a damaged document does this.'} If the printer has a LAN port, Wi-Fi / LAN avoids the problem completely.</div>}
+          {!!st?.crashes && <div className="callout"><b>It crashed {st.crashes} time{st.crashes === 1 ? '' : 's'} in the last 7 days{st.culprit ? <> because of <code>{st.culprit}</code></> : ''}.</b> {st.culprit && !/^(ntdll|kernelbase|ucrtbase|spoolsv|localspl)/i.test(st.culprit) ? 'That file belongs to a printer driver.' : 'Usually an old printer driver or a damaged document does this.'} If the printer has a LAN port, Wi-Fi / LAN avoids the problem completely. <Link to="/help?s=printer&q=driver"><b>Show me the steps to fix it</b></Link></div>}
         </>
       )}
       {spooler && throughDriver && <div className="callout"><b>Did it stop just after a print?</b> Then the printer's Windows driver is crashing it. After starting Windows printing, YorMenu will print directly to the receipt printer instead of through that driver.</div>}
       {spooler && (!d?.repairSpooler || stillStopped) && (
         <ol className="steps small">
-          {stillStopped && <li>If it stops again each time, a damaged document or printer driver is crashing it. <b>Delete stuck print jobs and start</b> removes every document waiting to print on this PC. If that does not help, remove the old printer's driver in Windows and install the new one.</li>}
+          {stillStopped && <li>If it stops again each time, a damaged document or printer driver is crashing it. <b>Delete stuck print jobs and start</b> removes every document waiting to print on this PC. If that does not help, <Link to="/help?s=printer&q=driver">replace the driver</Link>.</li>}
           <li>By hand: press <b>Windows key + R</b>, type <b>services.msc</b>, press Enter. Find <b>Print Spooler</b>, right-click, <b>Start</b>. In its Properties set <b>Startup type: Automatic</b>.</li>
           <li>Does the printer also have a <b>LAN port</b>? Connect it to the router and choose <b>Wi-Fi / LAN</b>. That way does not use Windows printing at all.</li>
           {!d?.repairSpooler && d && <li>Update the YorMenu desktop app (YorMenu menu → Check for updates) to fix this with one button.</li>}

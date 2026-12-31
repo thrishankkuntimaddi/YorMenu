@@ -136,14 +136,39 @@ function TicketThread({ id, onClose }: { id: number; onClose: () => void }) {
   );
 }
 
-const TROUBLE: { q: string; a: ReactNode }[] = [
+/** `id` opens that answer directly: /help?s=printer&q=driver */
+const TROUBLE: { id?: string; q: string; a: ReactNode }[] = [
+  { id: 'driver', q: 'Windows printing keeps stopping, or slips are “sent” but nothing prints', a: (
+    <div className="stack">
+      <div>Usually the printer's Windows <b>driver</b> is crashing Windows printing. The printer itself may be fine.</div>
+      <h3 style={{ margin: 0 }}>Do this first (2 minutes)</h3>
+      <ol className="steps">
+        <li>On the counter PC, update the YorMenu desktop app: <b>YorMenu menu → Check for updates</b>. Install it and open YorMenu again.</li>
+        <li>Open <Link to="/printer">Printer</Link>. In the red box tap <b>Delete stuck print jobs and start</b>, then <b>Yes</b>. This deletes every document waiting to print on this PC. (Only see <b>Start Windows printing</b>? Tap that.)</li>
+        <li>Set <b>How to print</b> to <b>Direct to the receipt printer</b>.</li>
+        <li>Tick <b>Print bills here</b> and <b>Print KOTs here</b>, if this printer should print them.</li>
+        <li>Tap <b>Test print</b>. Then print one bill and one KOT.</li>
+        <li>Check that <b>Keep Windows printing on</b> says <b>yes</b>. If not, tap <b>Turn on</b>.</li>
+        <li>Wait 5 minutes and print again. If it prints, you are done.</li>
+      </ol>
+      <h3 style={{ margin: 0 }}>Still stopping? Replace the driver (10 minutes)</h3>
+      <div className="small muted">Do this outside busy hours. You may need the PC's administrator password. If other billing software uses this printer, ask support first.</div>
+      <ol className="steps">
+        <li>Press <b>Windows key + R</b>, type <code>control printers</code>, press Enter. Right-click your receipt printer → <b>Printer properties</b> → <b>Ports</b>. Write down the ticked port, for example <b>USB001</b>.</li>
+        <li>Close that window. Right-click the printer → <b>Remove device</b>. Also remove old receipt printers you no longer use.</li>
+        <li>Press <b>Windows key + R</b>, type <code>printui /s /t2</code>, press Enter. Select the receipt printer's driver (often called “80mm” or “POS”), tap <b>Remove</b>, choose <b>Remove driver and driver package</b>. If Windows says it is in use, restart the PC and do this step again.</li>
+        <li>Open Windows <b>Settings → Printers &amp; scanners → Add device → Add manually</b>. Choose <b>Add a local printer</b>, pick the port you wrote down, then <b>Generic → Generic / Text Only</b>.</li>
+        <li>In YorMenu open <Link to="/printer">Printer</Link>, tap <b>Find printers on this PC</b> and pick the new printer. Keep <b>Direct to the receipt printer</b>. A test slip should print.</li>
+      </ol>
+      <div className="callout">Do not install the driver from the printer's CD or website again: it can bring the same problem back. If the printer has a <b>LAN port</b>, connecting it to the router and choosing <b>Wi-Fi / LAN</b> avoids Windows printing completely.</div>
+    </div>) },
   { q: '“Windows printing is switched off” / Print Spooler is stopped', a: (
     <ol className="steps">
       <li>Your printer may be fine. Windows stopped its own print service, so no app on the PC can use a USB printer.</li>
       <li>Open <Link to="/printer">Printer</Link> on that PC and tap <b>Start Windows printing</b>, then <b>Yes</b>. From then on Windows switches printing back on by itself within a minute.</li>
       <li>By hand: <b>Windows key + R</b> → <b>services.msc</b> → <b>Print Spooler</b> → right-click → <b>Start</b>. In Properties set Startup type to <b>Automatic</b>.</li>
       <li>Does it stop <b>just after a print</b>? The printer's Windows driver is crashing it. In <Link to="/printer">Printer</Link> set <b>How to print</b> to <b>Direct to the receipt printer</b>.</li>
-      <li>If it stops again and again, a damaged print job or an old printer driver is crashing it. Use <b>Delete stuck print jobs and start</b>, and remove drivers of printers you no longer use.</li>
+      <li>If it stops again and again, a damaged print job or an old printer driver is crashing it. Follow <Link to="/help?s=printer&q=driver">Windows printing keeps stopping</Link>.</li>
       <li>Best cure if the printer has a LAN port: connect it to the router and use <b>Wi-Fi / LAN</b>. That does not need Windows printing or a driver.</li>
     </ol>) },
   { q: 'The self-test page shows a MAC address but no IP address', a: (
@@ -181,11 +206,12 @@ const TROUBLE: { q: string; a: ReactNode }[] = [
 ];
 
 function PrinterTrouble() {
+  const [params] = useSearchParams();
   return (
     <div className="card pad stack">
       <h2>Printer not working</h2>
       <div className="row wrap"><Link className="btn primary" to="/printer"><Icon name="printer" />Open Printer screen</Link></div>
-      {TROUBLE.map((x) => <details key={x.q} className="trouble"><summary><b>{x.q}</b></summary>{x.a}</details>)}
+      {TROUBLE.map((x) => <details key={x.q} className="trouble" open={!!x.id && x.id === params.get('q')}><summary><b>{x.q}</b></summary>{x.a}</details>)}
       <div className="callout">Still stuck? Tap <b>Contact support</b> on this page. Send a photo of the printer's self-test page: it shows the model, MAC and IP address.</div>
     </div>
   );
