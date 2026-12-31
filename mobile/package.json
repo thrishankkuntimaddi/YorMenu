@@ -1,6 +1,6 @@
 {
   "name": "@yormenu/mobile",
-  "version": "1.0.5",
+  "version": "1.0.7",
   "private": true,
   "description": "YorMenu Android app: connects to the restaurant's counter PC over Wi-Fi",
   "scripts": {
