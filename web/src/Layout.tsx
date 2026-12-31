@@ -186,6 +186,8 @@ export default function Layout() {
         <span className="grow" />
         <div className="who">
           <PrintStation />
+          {/* Always in sight: in the menu below, Help is the last button and can be scrolled off the edge. */}
+          <NavLink to="/help" className="btn ghost sm help-btn" title={t('Help & support')} aria-label={t('Help & support')}><Icon name="help" /><span>{t('Help')}</span></NavLink>
           <select className="lang-select" aria-label={t('Language')} value={me.user.lang || 'en'} onChange={(e) => setLang(e.target.value)}>
             {LANGS.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
           </select>

@@ -9,7 +9,7 @@ export type Settings = {
   serviceChargePct: number; roundOff: boolean; billPrefix: string; billFooter: string;
   autoCleaning: boolean; qrOrdering: boolean; serversSeeAllTables: boolean;
   brandColor: string; language: 'en' | 'te' | 'hi'; idleLogoutMinutes: number; paperWidth: '80' | '58';
-  kotPrinter: { host: string; port: number } | null; billPrinter: { host: string; port: number } | null;
+  kotPrinter: { host: string; port: number; mac?: string } | null; billPrinter: { host: string; port: number; mac?: string } | null;
 };
 
 export type Support = {

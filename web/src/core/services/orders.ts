@@ -6,6 +6,7 @@ import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { parseSettings, businessDate, Settings } from '../settings.js';
 import { calculateBill, Discount } from '../billing.js';
 import { kotEscPos, KotTicket, toBase64 } from '../printing.js';
+import { hasPrinter, type NetPrinter } from '../printers.js';
 import { fmtDateTime } from '../time.js';
 import { assertSubscribed } from '../subscription.js';
 
@@ -218,7 +219,7 @@ export async function addKot(ctx: Ctx, orderId: number, lines: KotLine[], source
   ctx.rt.emit(t.rid, 'kot:new', { kotId, orderId });
   if (settings.businessMode !== 'counter') await alertRoles(ctx, ['chef'], orderId, 'kot', (w) => `New KOT · ${w} · ${lines.reduce((s, l) => s + l.qty, 0)} items${source === 'qr' ? ' (from guest phone)' : ''}`);
   // A network KOT printer is reached through the counter PC (desktop app print station).
-  if (settings.kotPrinter?.host && settings.businessMode !== 'counter') {
+  if (hasPrinter(settings.kotPrinter) && settings.businessMode !== 'counter') {
     const ticket = await kotTicket(t, kotId);
     if (ticket.items.length) {
       await queuePrint(ctx, 'kot', settings.kotPrinter, kotEscPos(ticket, settings.paperWidth === '58' ? 32 : 48), `KOT #${ticket.kotNo} ${ticket.where}`, { kotId, orderId });
@@ -229,9 +230,9 @@ export async function addKot(ctx: Ctx, orderId: number, lines: KotLine[], source
 
 /** Put a print job where the desktop app's print station will pick it up. */
 export async function queuePrint(ctx: { t: Tenant; userId: number | null; rt: Realtime }, target: 'kot' | 'bill',
-  printer: { host: string; port: number }, data: Uint8Array, label: string, meta: Row = {}) {
+  printer: NetPrinter, data: Uint8Array, label: string, meta: Row = {}) {
   const row = await ctx.t.insert('print_jobs', {
-    target, host: printer.host, port: printer.port, data: toBase64(data), label, meta, status: 'queued',
+    target, host: printer.host, port: printer.port, mac: printer.mac ?? '', data: toBase64(data), label, meta, status: 'queued',
     created_by: ctx.userId, created_at: nowStr(), claimed_at: null, done_at: null, error: '',
   });
   ctx.rt.emit(ctx.t.rid, 'print:new', { id: row.id });

@@ -31,8 +31,9 @@ export const settingsSchema = z.object({
   idleLogoutMinutes: z.number().int().min(0).max(720).default(0),
   /** Paper width of the thermal printers. */
   paperWidth: z.enum(['80', '58']).default('80'),
-  kotPrinter: z.object({ host: z.string(), port: z.number().int().default(9100) }).nullable().default(null),
-  billPrinter: z.object({ host: z.string(), port: z.number().int().default(9100) }).nullable().default(null),
+  /** `mac` lets the counter PC find the printer again when the router gives it a new IP. Checked when saved (admin routes), not here: one bad value here would reset every setting. */
+  kotPrinter: z.object({ host: z.string(), port: z.number().int().default(9100), mac: z.string().default('') }).nullable().default(null),
+  billPrinter: z.object({ host: z.string(), port: z.number().int().default(9100), mac: z.string().default('') }).nullable().default(null),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

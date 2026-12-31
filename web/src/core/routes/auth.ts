@@ -1,3 +1,4 @@
+import { hasPrinter } from '../printers.js';
 import { z } from 'zod';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword, signOut, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from 'firebase/auth';
@@ -68,7 +69,7 @@ export function authRoutes({ db, auth, sessions }: AppDeps) {
       subscription: subscriptionState(rest),
       restaurant: {
         id: rest.id, code: rest.code, name: rest.name, address: rest.address, phone: rest.phone, gstin: rest.gstin,
-        settings: { ...settings, kotPrinter: undefined, billPrinter: undefined, hasKotPrinter: !!settings.kotPrinter?.host, hasBillPrinter: !!settings.billPrinter?.host },
+        settings: { ...settings, kotPrinter: undefined, billPrinter: undefined, hasKotPrinter: hasPrinter(settings.kotPrinter), hasBillPrinter: hasPrinter(settings.billPrinter) },
       },
     });
   });

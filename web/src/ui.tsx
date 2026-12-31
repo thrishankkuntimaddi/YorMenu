@@ -12,7 +12,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback((text: string, kind: Toast['kind'] = 'info', onClick?: () => void) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-2), { id, text, kind, onClick }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'alert' ? 7000 : 3500);
+    // Long enough to read: an error may carry instructions.
+    const ms = kind === 'err' ? Math.min(20_000, Math.max(6000, text.length * 70)) : kind === 'alert' ? 7000 : 3500;
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
   }, []);
   globalPush = push;
   return (
@@ -59,7 +61,8 @@ export function useAction() {
       if (okText) toast(okText, 'ok');
       return r;
     } catch (e: any) {
-      toast(e?.message ?? 'Something went wrong', 'err');
+      // `shown`: the screen already explains this error in full.
+      if (!e?.shown) toast(e?.message ?? 'Something went wrong', 'err');
       return undefined;
     } finally {
       setBusy(false);

@@ -1,3 +1,4 @@
+import { hasPrinter } from '../printers.js';
 import { Router, type Req as Request, type Res as Response } from '../http.js';
 import { z } from 'zod';
 import type { AppDeps } from '../index.js';
@@ -116,7 +117,7 @@ export function opsRoutes({ rt }: AppDeps) {
   r.post('/kots/:id/print', requirePerm('order.kot'), async (req, res) => {
     const t = req.staff!.tenant;
     const s = await orders.settingsOf(t);
-    if (!s.kotPrinter?.host) throw conflict('No kitchen printer is set up in Settings');
+    if (!hasPrinter(s.kotPrinter)) throw conflict('No kitchen printer is set up in Settings');
     const ticket = await orders.kotTicket(t, pid(req));
     await orders.queuePrint(ctx(req), 'kot', s.kotPrinter, kotEscPos(ticket, s.paperWidth === '58' ? 32 : 48), `KOT #${ticket.kotNo} ${ticket.where}`, { kotId: pid(req) });
     res.json({ ok: true, queued: true });
@@ -128,13 +129,48 @@ export function opsRoutes({ rt }: AppDeps) {
     const b = parse(z.object({ target: z.enum(['kot', 'bill']) }), req.body);
     const s = await orders.settingsOf(t);
     const p = b.target === 'kot' ? s.kotPrinter : s.billPrinter;
-    if (!p?.host) throw conflict(`Save the ${b.target === 'kot' ? 'kitchen' : 'bill'} printer IP in Settings first`);
+    if (!hasPrinter(p)) throw conflict(`Save the ${b.target === 'kot' ? 'kitchen' : 'bill'} printer's IP or MAC address in Settings first`);
     const data = kotEscPos({
       restaurant: (await t.restaurant()).name, kotNo: 0, where: 'TEST PRINT', createdAt: new Date().toLocaleString('en-IN', { timeZone: s.timezone }),
       by: req.staff!.name, items: [{ name: 'If you can read this,', qty: 1, note: '' }, { name: 'the printer works!', qty: 1, note: 'YorMenu' }],
     }, s.paperWidth === '58' ? 32 : 48);
-    await orders.queuePrint(ctx(req), b.target, p, data, 'Test print');
-    res.json({ ok: true, queued: true });
+    const id = await orders.queuePrint(ctx(req), b.target, p, data, 'Test print');
+    res.json({ ok: true, queued: true, id });
+  });
+  /** How a print job is going, so a test can say "printed" or why not. */
+  r.get('/print-jobs/:id/status', requirePerm('settings.edit'), async (req, res) => {
+    const j = await req.staff!.tenant.must('print_jobs', pid(req), 'Print job');
+    res.json({ status: j.status, error: j.error ?? '' });
+  });
+  /** KOTs and bills that did not print in the last 12 hours, newest first. */
+  r.get('/print-jobs/failed', requirePerm('print.station'), async (req, res) => {
+    const since = nowStr(new Date(Date.now() - 12 * 3600_000));
+    const rows = await req.staff!.tenant.list('print_jobs', ['status', '==', 'failed']);
+    res.json(rows.filter((j) => String(j.created_at) >= since).sort(by('id')).reverse().slice(0, 50)
+      .map((j) => ({ id: j.id, target: j.target, label: j.label, error: j.error ?? '', created_at: j.created_at })));
+  });
+  /** Print a failed job again, on the printer set in Settings now (it may have been corrected since). */
+  r.post('/print-jobs/:id/retry', requirePerm('print.station'), async (req, res) => {
+    const t = req.staff!.tenant;
+    const s = await orders.settingsOf(t);
+    await t.tx(async (tx) => {
+      const j = await t.must('print_jobs', pid(req), 'Print job', tx);
+      if (j.status !== 'failed') throw conflict('This is already printing or done');
+      const p = j.target === 'kot' ? s.kotPrinter : s.billPrinter;
+      t.update('print_jobs', j.id, { status: 'queued', error: '', claimed_at: null, done_at: null,
+        ...(hasPrinter(p) ? { host: p.host, port: p.port, mac: p.mac } : {}) }, tx);
+    });
+    rt.emit(t.rid, 'print:new', { id: pid(req) });
+    res.json({ ok: true });
+  });
+  r.post('/print-jobs/:id/dismiss', requirePerm('print.station'), async (req, res) => {
+    const t = req.staff!.tenant;
+    await t.tx(async (tx) => {
+      const j = await t.must('print_jobs', pid(req), 'Print job', tx);
+      if (j.status !== 'failed') throw conflict('This is already printing or done');
+      t.update('print_jobs', j.id, { status: 'dismissed', data: '' }, tx);
+    });
+    res.json({ ok: true });
   });
   r.get('/print-jobs', requirePerm('print.station'), async (req, res) => {
     const t = req.staff!.tenant;
@@ -231,7 +267,7 @@ export function opsRoutes({ rt }: AppDeps) {
   r.post('/bills/:id/print', requirePerm('bill.print'), async (req, res) => {
     const t = req.staff!.tenant;
     const s = await orders.settingsOf(t);
-    if (!s.billPrinter?.host) throw conflict('No bill printer is set up in Settings');
+    if (!hasPrinter(s.billPrinter)) throw conflict('No bill printer is set up in Settings');
     const ticket = await billTicket(t, pid(req));
     await orders.queuePrint(ctx(req), 'bill', s.billPrinter, billEscPos(ticket, s.paperWidth === '58' ? 32 : 48), `Bill ${ticket.billNo}`, { billId: pid(req) });
     res.json({ ok: true, queued: true });

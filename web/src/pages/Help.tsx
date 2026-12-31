@@ -1,20 +1,25 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { useSession } from '../session';
 import { Loading, Modal, useAction, useLoad } from '../ui';
 import { dateTimeOf } from '../format';
 import { Icon } from '../icons';
 import { useT } from '../i18n';
+import { Link, useSearchParams } from 'react-router-dom';
+import { TestNetworkPrinters } from '../printerUi';
 
-type Section = 'support' | 'kot' | 'whatsapp' | 'apps' | 'roles';
+type Section = 'support' | 'printer' | 'kot' | 'whatsapp' | 'apps' | 'roles';
 
 export default function Help() {
   const { me, can } = useSession();
   const t = useT();
-  const [sec, setSec] = useState<Section>('support');
+  // The section is in the address (/help?s=printer), so other screens can link straight to it.
+  const [params, setParams] = useSearchParams();
   const sections: [Section, string][] = [
-    ['support', 'Contact support'], ['kot', 'KOT / bill printer'], ['whatsapp', 'WhatsApp bills'], ['apps', 'Phones, APK & desktop'], ['roles', 'Who can do what'],
+    ['support', 'Contact support'], ['printer', 'Printer not working'], ['kot', 'Set up a printer'], ['whatsapp', 'WhatsApp bills'], ['apps', 'Phones, APK & desktop'], ['roles', 'Who can do what'],
   ];
+  const sec = sections.find(([k]) => k === params.get('s'))?.[0] ?? 'support';
+  const setSec = (s: Section) => setParams({ s }, { replace: true });
   return (
     <div className="page" style={{ maxWidth: 1100 }}>
       <div className="page-head"><h1>{t('Help')}</h1></div>
@@ -22,6 +27,7 @@ export default function Help() {
         <div className="side-nav">{sections.map(([k, l]) => <button key={k} className={sec === k ? 'on' : ''} onClick={() => setSec(k)}>{l}</button>)}</div>
         <div className="stack lg">
           {sec === 'support' && <Support canRaise={can('support.raise')} />}
+          {sec === 'printer' && <PrinterTrouble />}
           {sec === 'kot' && <KotGuide canTest={can('settings.edit')} />}
           {sec === 'whatsapp' && <WhatsAppGuide code={me!.restaurant.settings.countryCode} />}
           {sec === 'apps' && <AppsGuide />}
@@ -130,8 +136,62 @@ function TicketThread({ id, onClose }: { id: number; onClose: () => void }) {
   );
 }
 
+const TROUBLE: { q: string; a: ReactNode }[] = [
+  { q: '“Windows printing is switched off” / Print Spooler is stopped', a: (
+    <ol className="steps">
+      <li>Your printer may be fine. Windows stopped its own print service, so no app on the PC can use a USB printer.</li>
+      <li>Open <Link to="/printer">Printer</Link> on that PC and tap <b>Start Windows printing</b>, then <b>Yes</b>. From then on Windows switches printing back on by itself within a minute.</li>
+      <li>By hand: <b>Windows key + R</b> → <b>services.msc</b> → <b>Print Spooler</b> → right-click → <b>Start</b>. In Properties set Startup type to <b>Automatic</b>.</li>
+      <li>Does it stop <b>just after a print</b>? The printer's Windows driver is crashing it. In <Link to="/printer">Printer</Link> set <b>How to print</b> to <b>Direct to the receipt printer</b>.</li>
+      <li>If it stops again and again, a damaged print job or an old printer driver is crashing it. Use <b>Delete stuck print jobs and start</b>, and remove drivers of printers you no longer use.</li>
+      <li>Best cure if the printer has a LAN port: connect it to the router and use <b>Wi-Fi / LAN</b>. That does not need Windows printing or a driver.</li>
+    </ol>) },
+  { q: 'The self-test page shows a MAC address but no IP address', a: (
+    <ol className="steps">
+      <li>“DHCP: Enable” with no IP means <b>the router has not given the printer an address yet</b>. The MAC alone cannot carry a print job: the printer must first be on the network.</li>
+      <li>Connect the LAN cable from the printer to the <b>router</b> (not straight to the PC). A light should come on at the socket.</li>
+      <li>Wait 30 seconds, then print the self-test page again, or tap <b>Find printers on the network</b> in <Link to="/printer">Printer → Wi-Fi / LAN</Link>.</li>
+      <li>Now you can save it by MAC address. YorMenu looks up the IP by itself, also after it changes.</li>
+      <li>Using only the USB cable? Then you need neither IP nor MAC: choose <b>USB (installed on this PC)</b>.</li>
+    </ol>) },
+  { q: 'It worked yesterday, today the network printer does not answer', a: (
+    <ol className="steps">
+      <li>Usually the router gave the printer a new IP address. Open <Link to="/printer">Printer</Link> and tap <b>Find printers on the network</b>.</li>
+      <li>Save it with its <b>MAC address</b>, so this does not happen again.</li>
+      <li>Check that the PC is on the main Wi-Fi, not “Guest”, and on the same router as the printer.</li>
+    </ol>) },
+  { q: 'I changed the printer', a: (
+    <ol className="steps">
+      <li><b>USB:</b> install the new printer's driver, check it shows in Windows → Printers &amp; scanners, then <Link to="/printer">Printer</Link> → <b>Find printers on this PC</b> and pick it.</li>
+      <li><b>LAN / Wi-Fi:</b> the new printer has a new MAC and IP. Find it again in <Link to="/printer">Printer</Link>, and the owner updates it in Settings → Network thermal printers.</li>
+    </ol>) },
+  { q: 'A KOT or bill did not come out', a: (
+    <ol className="steps">
+      <li>Check paper (shiny side towards the print head), the cover, and the error light.</li>
+      <li>Look at the 🖨 sign at the top of the counter PC. Red means a problem: tap it to see why.</li>
+      <li>Open <Link to="/printer">Printer</Link>. Network KOTs and bills that failed are under <b>Not printed</b>: tap <b>Print again</b>.</li>
+      <li>No 🖨 sign? The YorMenu <b>desktop app</b> must be open and logged in on the counter PC. A browser does not print KOTs by itself.</li>
+    </ol>) },
+  { q: 'It prints strange characters, half the width, or a blank slip', a: (
+    <ul className="steps">
+      <li>Half width or cut off: choose the right <b>paper width</b> (80 mm or 58 mm).</li>
+      <li>Blank slip: turn the paper roll around.</li>
+      <li>Strange characters: the printer is not in ESC/POS mode. Switch it with the maker's tool.</li>
+    </ul>) },
+];
+
+function PrinterTrouble() {
+  return (
+    <div className="card pad stack">
+      <h2>Printer not working</h2>
+      <div className="row wrap"><Link className="btn primary" to="/printer"><Icon name="printer" />Open Printer screen</Link></div>
+      {TROUBLE.map((x) => <details key={x.q} className="trouble"><summary><b>{x.q}</b></summary>{x.a}</details>)}
+      <div className="callout">Still stuck? Tap <b>Contact support</b> on this page. Send a photo of the printer's self-test page: it shows the model, MAC and IP address.</div>
+    </div>
+  );
+}
+
 function KotGuide({ canTest }: { canTest: boolean }) {
-  const { run, busy } = useAction();
   return (
     <>
       <div className="card pad stack">
@@ -139,17 +199,14 @@ function KotGuide({ canTest }: { canTest: boolean }) {
         <div className="muted">Every KOT prints in the kitchen by itself, even if no tablet is open. Works with most 80 mm / 58 mm ESC/POS printers (Epson TM-T82, TVS RP 3160, Everycom, Rugtek…) that have a LAN or Wi-Fi port.</div>
         <ol className="steps">
           <li>Connect the printer to your restaurant router with a LAN cable (or set up its Wi-Fi using the maker's tool).</li>
-          <li>Switch the printer off, hold the FEED button, switch it on. It prints a self-test page with its <b>IP address</b> (e.g. 192.168.1.87).</li>
-          <li>In your router, reserve that IP for the printer (“DHCP reservation”) so it never changes. Your Wi-Fi installer can do this.</li>
-          <li>Open <b>Settings → Network thermal printers</b>, type the IP in “Kitchen (KOT) printer”, port <b>9100</b>, choose paper width, Save.</li>
-          <li>Tap <b>Test kitchen printer</b> below. A test slip should come out.</li>
+          <li>Switch the printer off, hold the FEED button, switch it on. It prints a self-test page with its <b>MAC address</b> (e.g. 00-1A-2B-3C-4D-5E) and usually its <b>IP address</b> (e.g. 192.168.1.87).</li>
+          <li>Open <b>Settings → Network thermal printers</b>, and in the desktop app tap <b>Find printers on the network</b> and pick it, or type its MAC and/or IP address. Port <b>9100</b>, choose paper width, Save.</li>
+          <li>Fill in the <b>MAC address</b>: if the router gives the printer a new IP, the counter PC finds it again by itself. Without the MAC, ask your Wi-Fi installer to reserve the IP in the router (“DHCP reservation”).</li>
+          <li>Tap <b>Test kitchen printer</b>. A test slip should come out; if not, the reason is shown.</li>
           <li>Do the same for the bill printer at the counter if it's also a network printer.</li>
         </ol>
-        {canTest && <div className="row wrap">
-          <button className="btn primary" disabled={busy} onClick={() => run(() => api.post('/printers/test', { target: 'kot' }), 'Test sent. The counter PC prints it in a few seconds.')}><Icon name="printer" />Test kitchen printer</button>
-          <button className="btn" disabled={busy} onClick={() => run(() => api.post('/printers/test', { target: 'bill' }), 'Test sent. The counter PC prints it in a few seconds.')}><Icon name="printer" />Test bill printer</button>
-        </div>}
-        <div className="callout">The counter PC running the YorMenu desktop app (logged in, showing 🖨 Print station) sends the KOTs to the printer, so the PC and the printer must be on the same router. If the PC is off, KOTs wait and print as soon as it is back.</div>
+        {canTest && <TestNetworkPrinters />}
+        <div className="callout">The counter PC running the YorMenu desktop app (logged in, showing 🖨 Print station) sends the KOTs to the printer, so the PC and the printer must be on the same router. If the PC is off, KOTs wait and print as soon as it is back. If the printer is off, they are listed under <Link to="/printer">Printer → Not printed</Link>, where you can print them again.</div>
       </div>
       <div className="card pad stack">
         <h2>Option B · USB printer on the counter PC or a kitchen tablet</h2>
@@ -165,8 +222,8 @@ function KotGuide({ canTest }: { canTest: boolean }) {
         <h2>Option C · Bluetooth printer with an Android tablet</h2>
         <ol className="steps">
           <li>Pair the printer in Android Bluetooth settings.</li>
-          <li>Install a print service app such as “RawBT” and set the printer in it.</li>
-          <li>Open the YorMenu app → Kitchen → tick Auto-print KOTs. Choose RawBT when Android asks which printer to use.</li>
+          <li>In the YorMenu Android app open <Link to="/printer">Printer</Link>, choose <b>Bluetooth</b>, tap <b>Find paired printers</b> and pick it. A test slip prints.</li>
+          <li>Tick <b>Print KOTs here</b>, then open Kitchen and tick <b>Auto-print KOTs</b>.</li>
         </ol>
       </div>
     </>
@@ -205,17 +262,17 @@ function AppsGuide() {
       <div className="card pad stack">
         <h2>1 · Counter PC (desktop app)</h2>
         <ol className="steps">
-          <li>Install <b>YorMenu Desktop</b> on the billing computer (Windows or Mac). It keeps all your data on this computer, works without internet, and sends the automatic reports.</li>
+          <li>Install <b>YorMenu Desktop</b> on the billing computer (Windows or Mac). It shows the same live data as the phones and prints the KOTs and bills. It needs the internet.</li>
           <li>Keep it running during business hours. Turn off sleep mode in the power settings.</li>
-          <li>Its home screen shows the <b>restaurant address</b> (like <code>http://192.168.1.10:4000</code>) and a QR code for phones.</li>
-          <li>Use <b>Backup</b> in the desktop app every week and copy the backup to Google Drive or a pen drive.</li>
+          <li>Log in with the restaurant code, and set the printer under <Link to="/printer">Printer</Link>.</li>
+          <li>The owner can download an Excel backup in <b>Settings</b>. Do it every week and copy it to Google Drive or a pen drive.</li>
         </ol>
       </div>
       <div className="card pad stack">
         <h2>2 · Waiter / kitchen phones</h2>
         <ol className="steps">
-          <li>Connect the phone to the <b>restaurant Wi-Fi</b> (same router as the counter PC).</li>
-          <li><b>Android APK:</b> install <code>YorMenu.apk</code>, open it, scan the QR code on the counter PC (or type the address).</li>
+          <li>Any internet works: restaurant Wi-Fi or mobile data. Only a phone that prints to a Wi-Fi printer itself must be on the same Wi-Fi.</li>
+          <li><b>Android app:</b> download <code>YorMenu-Android.apk</code> from the YorMenu website, install and open it.</li>
           <li><b>Any phone without the APK:</b> open Chrome / Safari, go to <code>{origin}</code>, then menu → <b>Add to Home screen</b>. It then opens like an app.</li>
           <li>Log in with restaurant code, username and password from your manager.</li>
         </ol>

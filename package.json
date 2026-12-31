@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21} firebase emulators:exec --only firestore,auth --project demo-yormenu \"npm run seed --workspace web && npm run dev --workspace web\"",
     "build": "npm run build --workspace web",
-    "test": "npm test --workspace web",
+    "test": "npm test --workspace desktop && npm test --workspace web",
     "typecheck": "npm run typecheck --workspace web",
     "seed": "npm run seed --workspace web",
     "site:build": "node scripts/site-build.mjs",

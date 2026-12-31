@@ -9,6 +9,7 @@ import { publishProfile } from '../services/guest.js';
 import { ROLES, Role, canManageRole } from '../permissions.js';
 import { parse, id, paise } from '../validate.js';
 import { parseSettings, settingsSchema } from '../settings.js';
+import { hasPrinter, normaliseMac, printerProblem } from '../printers.js';
 import { Tenant } from '../tenant.js';
 
 export const newQrToken = () => {
@@ -275,6 +276,14 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
       settings: settingsSchema,
     }), req.body);
     if (['regular5', 'regular18', 'composition'].includes(b.settings.gstType) && !b.gstin) throw badRequest('Enter the GSTIN: it must be printed on GST bills');
+    for (const k of ['kotPrinter', 'billPrinter'] as const) {
+      const p = b.settings[k];
+      if (!p) continue;
+      const clean = { host: p.host.trim(), mac: p.mac.trim() };
+      const problem = printerProblem(clean);
+      if (problem) throw badRequest(`${k === 'kotPrinter' ? 'Kitchen' : 'Bill'} printer: ${problem}`);
+      b.settings[k] = hasPrinter({ ...p, ...clean }) ? { host: clean.host, port: p.port, mac: normaliseMac(clean.mac) } : null;
+    }
     await s.tenant.updateRestaurant({ name: b.name, address: b.address, phone: b.phone, gstin: b.gstin, settings: JSON.stringify(b.settings) });
     await publishProfile(db, s.rid, await s.tenant.restaurant());
     await s.tenant.audit(s.userId, 'settings.update', 'restaurant', s.rid);

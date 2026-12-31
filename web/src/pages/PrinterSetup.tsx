@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAction, useToast } from '../ui';
+import { useSession } from '../session';
+import { FailedJobs, FindNetworkPrinters, KeepPrintingOn, PrinterProblem, shown } from '../printerUi';
+import { isLocalIp, normaliseMac } from '../core/printers';
+import { onPrinterReport, reportPrinter } from '../print';
+import { Link } from 'react-router-dom';
 import { Icon } from '../icons';
 import {
-  DevicePrinter, getDevicePrinter, listBluetooth, listSystemPrinters, listUsb, printBillOn, setDevicePrinter, supportedKinds, testTicket,
+  canPrintDirect, DevicePrinter, getDevicePrinter, listBluetooth, listSystemPrinters, listUsb, printBillOn, setDevicePrinter, supportedKinds, systemPrinterProblem, testTicket,
 } from '../devicePrinter';
 import type { SystemPrinter } from '../print';
 
@@ -11,33 +16,52 @@ const KIND_LABEL = { bluetooth: 'Bluetooth', usb: 'USB cable', network: 'Wi-Fi /
 /** Connect a thermal printer to this phone, tablet or PC. */
 export default function PrinterSetup() {
   const toast = useToast();
+  const { can, me } = useSession();
   const kinds = supportedKinds();
   const [saved, setSaved] = useState<DevicePrinter | null>(getDevicePrinter());
   const [kind, setKind] = useState<DevicePrinter['kind']>(saved?.kind ?? kinds[0] ?? 'bluetooth');
   const [found, setFound] = useState<{ name: string; address?: string; vendorId?: number; productId?: number }[] | null>(null);
   const [pcPrinters, setPcPrinters] = useState<{ printers: SystemPrinter[]; help: string } | null>(null);
   const [host, setHost] = useState(saved?.host ?? '');
+  const [mac, setMac] = useState(saved?.mac ?? '');
   const [port, setPort] = useState(String(saved?.port ?? 9100));
   const [width, setWidth] = useState<DevicePrinter['width']>(saved?.width ?? (kinds[0] === 'system' ? '80' : '58'));
   const [bills, setBills] = useState(saved?.bills ?? true);
-  const [kots, setKots] = useState(saved?.kots ?? false);
+  const [kots, setKots] = useState(saved?.kots ?? (kinds[0] === 'system' && !me?.restaurant.settings.hasKotPrinter));
+  const [method, setMethod] = useState<'direct' | 'driver'>(saved?.kind === 'system' ? saved.method ?? 'driver' : 'direct');
   const { run, busy } = useAction();
+  const [problem, setProblem] = useState('');
+  useEffect(() => onPrinterReport(setProblem), []);
+  const canMac = !!window.yormenuDesktop?.searchPrinters;
+  const cleanMac = normaliseMac(mac);
+  const st = me?.restaurant.settings;
+  /** Paper width and "print here" ticks of the printer already connected are kept straight away. */
+  const option = (patch: Partial<Pick<DevicePrinter, 'width' | 'bills' | 'kots' | 'method'>>) => {
+    if (patch.method) setMethod(patch.method);
+    if (patch.width) setWidth(patch.width);
+    if (patch.bills !== undefined) setBills(patch.bills);
+    if (patch.kots !== undefined) setKots(patch.kots);
+    if (saved) { const next = { ...saved, ...patch }; setDevicePrinter(next); setSaved(next); }
+  };
 
   const save = (p: Omit<DevicePrinter, 'width' | 'bills' | 'kots'>) => run(async () => {
     const full: DevicePrinter = { ...p, width, bills, kots };
-    await printBillOn(full, testTicket(full));
+    await shown(printBillOn(full, testTicket(full), true));
     setDevicePrinter(full);
-    setSaved(full);
+    setSaved(getDevicePrinter());
     setFound(null);
     setPcPrinters(null);
   }, 'Printer connected. A test slip was printed.');
 
   const search = () => run(async () => {
-    if (kind === 'system') { setPcPrinters(await listSystemPrinters()); return; }
+    if (kind === 'system') {
+      const r = await listSystemPrinters();
+      setPcPrinters(r);
+      if (saved?.kind === 'system' || !r.printers.length) reportPrinter(systemPrinterProblem(saved, r));
+      return;
+    }
     setFound(kind === 'bluetooth' ? await listBluetooth() : await listUsb());
   });
-  // A saved PC printer that is no longer installed (the printer was swapped): say so.
-  const savedMissing = saved?.kind === 'system' && pcPrinters && !pcPrinters.printers.some((p) => p.name === saved.deviceName);
 
   if (!kinds.length) {
     return (
@@ -54,14 +78,17 @@ export default function PrinterSetup() {
 
   return (
     <div className="page" style={{ maxWidth: 720 }}>
-      <div className="page-head"><h1>Printer for this device</h1></div>
+      <div className="page-head"><h1>Printer for this device</h1><Link className="btn" to="/help?s=printer"><Icon name="help" size={16} />Printer help</Link></div>
       <div className="stack lg">
+        {problem && <PrinterProblem message={problem} onFixed={() => { const now = getDevicePrinter(); setSaved(now); if (now?.method) setMethod(now.method); if (kinds.includes('system')) { setKind('system'); listSystemPrinters().then(setPcPrinters).catch(() => {}); } }} />}
+        <FailedJobs />
+        {!problem && saved?.kind === 'system' && <KeepPrintingOn />}
         {saved && (
           <div className="card pad row between wrap">
-            <div><b>🖨 {saved.name}</b><div className="small muted">{KIND_LABEL[saved.kind]} · {saved.width} mm paper · prints {[saved.bills && 'bills', saved.kots && 'KOTs'].filter(Boolean).join(' & ') || 'nothing'}</div></div>
+            <div><b>🖨 {saved.name}</b><div className="small muted">{KIND_LABEL[saved.kind]}{saved.mac ? ` · MAC ${saved.mac.toUpperCase().replace(/:/g, '-')}` : ''} · {saved.width} mm paper · prints {[saved.bills && 'bills', saved.kots && 'KOTs'].filter(Boolean).join(' & ') || 'nothing'}</div></div>
             <div className="row">
-              <button className="btn" disabled={busy} onClick={() => run(() => printBillOn(saved, testTicket(saved)), 'Test slip sent')}>Test print</button>
-              <button className="btn danger" onClick={() => { setDevicePrinter(null); setSaved(null); toast('Printer removed from this device', 'info'); }}>Remove</button>
+              <button className="btn" disabled={busy} onClick={() => run(() => shown(printBillOn(saved, testTicket(saved), true)), 'Test slip printed')}>Test print</button>
+              <button className="btn danger" onClick={() => { setDevicePrinter(null); setSaved(null); reportPrinter(''); toast('Printer removed from this device', 'info'); }}>Remove</button>
             </div>
           </div>
         )}
@@ -73,14 +100,14 @@ export default function PrinterSetup() {
           </div>
           <div className="grid2">
             <label>Paper width
-              <select value={width} onChange={(e) => setWidth(e.target.value as DevicePrinter['width'])}>
+              <select value={width} onChange={(e) => option({ width: e.target.value as DevicePrinter['width'] })}>
                 <option value="58">58 mm (2 inch, most portable printers)</option>
                 <option value="80">80 mm (3 inch)</option>
               </select>
             </label>
             <div className="stack" style={{ gap: 4 }}>
-              <label className="check"><input type="checkbox" checked={bills} onChange={(e) => setBills(e.target.checked)} />Print bills here</label>
-              <label className="check"><input type="checkbox" checked={kots} onChange={(e) => setKots(e.target.checked)} />Print KOTs here</label>
+              <label className="check"><input type="checkbox" checked={bills} onChange={(e) => option({ bills: e.target.checked })} />Print bills here</label>
+              <label className="check"><input type="checkbox" checked={kots} onChange={(e) => option({ kots: e.target.checked })} />Print KOTs here</label>
             </div>
           </div>
 
@@ -107,15 +134,22 @@ export default function PrinterSetup() {
                 <li>Check it shows in Windows <b>Settings → Printers &amp; scanners</b> (on a Mac, <b>System Settings → Printers &amp; Scanners</b>). Install the driver from the printer's box or website if it doesn't.</li>
                 <li>Come back here, tap <b>Find printers on this PC</b> and pick it. Changed the printer? Do this again.</li>
               </ol>
+              {canPrintDirect() && (
+                <label>How to print
+                  <select value={method} onChange={(e) => option({ method: e.target.value as 'direct' | 'driver' })}>
+                    <option value="direct">Direct to the receipt printer (recommended)</option>
+                    <option value="driver">Through the Windows driver (A4 and other printers)</option>
+                  </select>
+                </label>
+              )}
               <button className="btn primary" disabled={busy} onClick={search}><Icon name="printer" size={16} />Find printers on this PC</button>
-              {savedMissing && <div className="empty">"{saved!.name}" is not installed on this PC any more. Pick the new printer below.</div>}
               {pcPrinters && (pcPrinters.printers.length === 0
-                ? <div className="empty">{pcPrinters.help || 'No printers found on this PC.'}</div>
+                ? <div className="empty">This PC's printer list is empty. See the message at the top of this screen.</div>
                 : (
                   <div className="stack">
                     {pcPrinters.printers.map((p) => (
                       <button key={p.name} className="btn block" style={{ justifyContent: 'space-between' }} disabled={busy}
-                        onClick={() => save({ kind: 'system', name: p.displayName, deviceName: p.name })}>
+                        onClick={() => save({ kind: 'system', name: p.displayName, deviceName: p.name, method: canPrintDirect() ? (p.virtual ? 'driver' : method) : undefined })}>
                         <span>🖨 {p.displayName}{p.virtual ? ' (not a receipt printer)' : ''}</span><span className="small muted">Connect &amp; test</span>
                       </button>
                     ))}
@@ -125,13 +159,25 @@ export default function PrinterSetup() {
           )}
           {kind === 'network' && (
             <>
-              <div className="small muted">For a printer with a LAN cable or Wi-Fi: no driver needed. The printer and this device must be on the same network (router). Hold the printer's feed button while switching it on to print its IP address. Ask whoever set up the router to give the printer a fixed IP, so it doesn't change.</div>
+              <ol className="steps small">
+                <li>Connect the printer to the <b>same router</b> as this device, with a LAN cable or its Wi-Fi. No driver is needed.</li>
+                <li>{canMac ? <>Tap <b>Find printers on the network</b> and pick yours, or type its details from the self-test page (hold FEED while switching the printer on).</> : <>Print the self-test page (hold FEED while switching the printer on) and type its IP address here.</>}</li>
+              </ol>
+              <FindNetworkPrinters port={Number(port) || 9100} disabled={busy} action="Connect &amp; test"
+                onPick={(p) => { setHost(p.host); setMac(p.mac); save({ kind: 'network', name: `Network printer ${p.host}`, host: p.host, port: p.port, mac: p.mac || undefined }); }} />
               <div className="grid2">
-                <label>Printer IP address<input value={host} onChange={(e) => setHost(e.target.value.trim())} placeholder="192.168.1.50" inputMode="decimal" /></label>
+                <label>IP address{canMac ? ' (leave empty if you only have the MAC)' : ''}<input value={host} onChange={(e) => setHost(e.target.value.trim())} placeholder="192.168.1.50" inputMode="decimal" /></label>
                 <label>Port<input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))} inputMode="numeric" /></label>
               </div>
-              <button className="btn primary" disabled={busy || !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)}
-                onClick={() => save({ kind: 'network', name: `Wi-Fi printer ${host}`, host, port: Number(port) || 9100 })}>Connect &amp; test print</button>
+              {canMac && <label>MAC address<input value={mac} onChange={(e) => setMac(e.target.value.trim())} placeholder="00-1A-2B-3C-4D-5E" autoCapitalize="characters" /></label>}
+              {canMac
+                ? <div className="small muted">With the MAC address, YorMenu finds the printer again by itself when the router changes its IP.</div>
+                : <div className="small muted">{window.yormenuDesktop ? 'To connect by MAC address or search the network, update the YorMenu desktop app (YorMenu menu → Check for updates).' : 'Android does not let apps look up MAC addresses. To use one, set the printer up in the desktop app on the counter PC. Otherwise reserve a fixed IP for the printer in the router.'}</div>}
+              {host && !isLocalIp(host) && <div className="err">An IP address looks like 192.168.1.50.</div>}
+              {mac && !cleanMac && <div className="err">A MAC address looks like 00-1A-2B-3C-4D-5E.</div>}
+              <button className="btn primary" disabled={busy || (!host && !cleanMac) || (!!host && !isLocalIp(host)) || (!!mac && !cleanMac)}
+                onClick={() => save({ kind: 'network', name: `Network printer ${host || cleanMac.toUpperCase().replace(/:/g, '-')}`, host, port: Number(port) || 9100, mac: cleanMac || undefined })}>{busy ? 'Connecting…' : 'Connect & test print'}</button>
+              {can('settings.edit') && <div className="small muted">This printer is for this device only. To print KOTs and bills from every phone through the counter PC, set it in <Link to="/admin/settings">Settings → Network thermal printers</Link>{st?.hasKotPrinter || st?.hasBillPrinter ? ' (already set up)' : ''}.</div>}
             </>
           )}
 

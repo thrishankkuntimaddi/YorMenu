@@ -1,5 +1,5 @@
 import { billEscPos, kotEscPos, toBase64 } from './core/printing';
-import { billHtml, kotHtml, printHtmlOnDesktop, type SystemPrinter } from './print';
+import { billHtml, kotHtml, printHtmlOnDesktop, printRawOnDesktop, reportPrinter, type SystemPrinter } from './print';
 import type { BillTicket, KotTicket } from './types';
 
 /*
@@ -14,10 +14,16 @@ import type { BillTicket, KotTicket } from './types';
 export type DevicePrinter = {
   kind: 'bluetooth' | 'usb' | 'network' | 'system';
   name: string;
-  address?: string;            // bluetooth
+  address?: string;            // bluetooth (its Bluetooth MAC)
   vendorId?: number; productId?: number; // usb
   host?: string; port?: number; // network
+  mac?: string;                 // network: finds the printer again when its IP changes (desktop app)
   deviceName?: string;          // system
+  /**
+   * system, Windows: 'direct' sends receipt commands past the driver; 'driver' lets the Windows driver draw
+   * the slip (needed for A4 / non-receipt printers). Printers saved before this existed have none = 'driver'.
+   */
+  method?: 'direct' | 'driver';
   width: '58' | '80';
   bills: boolean;
   kots: boolean;
@@ -57,12 +63,38 @@ export async function listSystemPrinters(): Promise<{ printers: SystemPrinter[];
   return { help: r.help, printers: [...r.printers].sort((a, b) => Number(a.virtual) - Number(b.virtual)) };
 }
 
+/**
+ * What is wrong with a saved PC printer, given what Windows / macOS lists; '' when it is there.
+ * An empty list means the OS is not answering (print service stopped, or no printers at all).
+ * It does not mean this printer was removed, so never say that.
+ */
+export function systemPrinterProblem(saved: DevicePrinter | null, r: { printers: SystemPrinter[]; help: string }): string {
+  if (!r.printers.length) return r.help || 'This PC did not report any printer.';
+  if (saved?.kind === 'system' && !r.printers.some((p) => p.name === saved.deviceName)) return `"${saved.name}" is not in this PC's printer list any more. Pick the printer you use now.`;
+  return '';
+}
+
+/** Is the printer chosen for this PC still there? Reports a problem to the chip at the top. */
+export async function checkDevicePrinter() {
+  const p = getDevicePrinter();
+  if (p?.kind !== 'system') return;
+  try { const problem = systemPrinterProblem(p, await listSystemPrinters()); if (problem || missing) reportPrinter(problem); missing = !!problem; } catch { /* next check */ }
+}
+/** The last check found the printer gone, so a later good check may clear that. A good check says nothing about a failed print. */
+let missing = false;
+
 /** Send raw ESC/POS bytes to the printer. */
 export async function sendBytes(p: DevicePrinter, bytes: Uint8Array) {
   if (p.kind === 'system') throw new Error('This printer prints through the computer, not raw bytes');
   const data = toBase64(bytes);
   if (p.kind === 'network') {
-    if (desktop()?.printRaw) return desktop()!.printRaw!(p.host!, p.port ?? 9100, data);
+    if (desktop()?.printRaw) {
+      const host = await printRawOnDesktop(p, data);
+      // The router gave it a new IP: remember it, so the next print goes straight there.
+      const saved = getDevicePrinter();
+      if (p.mac && host !== p.host && saved?.kind === 'network' && saved.mac === p.mac) setDevicePrinter({ ...saved, host });
+      return;
+    }
     return native('printNetwork', { host: p.host, port: p.port ?? 9100, data });
   }
   if (p.kind === 'bluetooth') return native('printBluetooth', { address: p.address, data });
@@ -70,13 +102,20 @@ export async function sendBytes(p: DevicePrinter, bytes: Uint8Array) {
 }
 
 const cols = (p: DevicePrinter) => (p.width === '58' ? 32 : 48);
-// A printer installed on the PC gets the same HTML ticket as before, sent to that printer by name.
-export const printBillOn = (p: DevicePrinter, t: BillTicket) => (p.kind === 'system'
-  ? printHtmlOnDesktop(billHtml(t), { deviceName: p.deviceName, width: p.width })
-  : sendBytes(p, billEscPos(t, cols(p))));
-export const printKotOn = (p: DevicePrinter, t: KotTicket) => (p.kind === 'system'
-  ? printHtmlOnDesktop(kotHtml(t), { deviceName: p.deviceName, width: p.width })
-  : sendBytes(p, kotEscPos(t, cols(p))));
+async function reported<T>(job: Promise<T>): Promise<T> {
+  try { const r = await job; reportPrinter(''); return r; } catch (e) { reportPrinter(String((e as Error)?.message ?? e)); throw e; }
+}
+export const canPrintDirect = () => !!desktop()?.printSystemRaw;
+
+/** One slip, as receipt commands or (PC printer through its driver) as an HTML page. */
+function print(p: DevicePrinter, bytes: (cols: number) => Uint8Array, html: () => string, verify: boolean) {
+  if (p.kind !== 'system') return sendBytes(p, bytes(cols(p)));
+  if (p.method === 'direct' && canPrintDirect()) return desktop()!.printSystemRaw!(p.deviceName!, toBase64(bytes(cols(p))), verify);
+  return printHtmlOnDesktop(html(), { deviceName: p.deviceName, width: p.width, verify });
+}
+/** `verify`: wait until Windows has really printed it (test prints). */
+export const printBillOn = (p: DevicePrinter, t: BillTicket, verify = false) => reported<unknown>(print(p, (c) => billEscPos(t, c), () => billHtml(t), verify));
+export const printKotOn = (p: DevicePrinter, t: KotTicket) => reported<unknown>(print(p, (c) => kotEscPos(t, c), () => kotHtml(t), false));
 
 export function testTicket(p: DevicePrinter): BillTicket {
   return {

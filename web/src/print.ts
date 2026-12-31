@@ -17,6 +17,8 @@ const BASE_CSS = `
   .row { display: flex; justify-content: space-between; gap: 8px; }
 `;
 
+export type SpoolerStatus = { running: boolean; kept: boolean; crashes: number; culprit: string };
+export type FoundPrinter = { host: string; port: number; mac: string };
 export type SystemPrinter = { name: string; displayName: string; description: string; virtual: boolean };
 
 declare global {
@@ -24,11 +26,35 @@ declare global {
     yormenuDesktop?: {
       isDesktop: true;
       /** The second argument and listPrinters only exist in desktop apps built after 1.0.4. */
-      print: (html: string, opts?: { deviceName?: string }) => Promise<void>;
+      print: (html: string, opts?: { deviceName?: string; verify?: boolean }) => Promise<void>;
       listPrinters?: () => Promise<{ printers: SystemPrinter[]; help: string }>;
-      printRaw?: (host: string, port: number, base64: string) => Promise<void>;
+      /** Desktop apps after 1.0.5 take `mac` and answer with the IP they used. */
+      printRaw?: (host: string, port: number, base64: string, mac?: string) => Promise<{ host: string } | undefined>;
+      searchPrinters?: (port: number) => Promise<{ printers: FoundPrinter[]; networks: string[] }>;
+      printSystemRaw?: (name: string, base64: string, verify: boolean) => Promise<void>;
+      spoolerStatus?: () => Promise<SpoolerStatus>;
+      repairSpooler?: (mode: 'start' | 'clear' | 'release') => Promise<SpoolerStatus>;
+      onPrintProblem?: (f: (message: string) => void) => void;
+      platform?: string;
     };
   }
+}
+
+/** How this device's own printer is doing: '' = fine, otherwise what went wrong. The chip at the top listens. */
+let lastReport = '';
+const listeners = new Set<(problem: string) => void>();
+export function reportPrinter(problem: string) { lastReport = problem; listeners.forEach((f) => f(problem)); }
+export function onPrinterReport(f: (problem: string) => void): () => void { listeners.add(f); f(lastReport); return () => { listeners.delete(f); }; }
+
+// Windows can accept a slip and still never print it; the desktop app looks again and tells us.
+if (typeof window !== 'undefined') window.yormenuDesktop?.onPrintProblem?.(reportPrinter);
+
+/** ESC/POS bytes through the desktop app. Returns the IP address that was used. */
+export async function printRawOnDesktop(p: { host?: string; port?: number; mac?: string }, base64: string): Promise<string> {
+  const d = window.yormenuDesktop!;
+  if (!p.host && !d.searchPrinters) throw new Error('This printer is saved by MAC address only. Update the YorMenu desktop app on this PC (YorMenu menu → Check for updates), or also enter its IP address.');
+  const r = await d.printRaw!(p.host ?? '', p.port ?? 9100, base64, p.mac || undefined);
+  return r?.host || p.host || '';
 }
 
 /** Ticket CSS for the paper width (the default is 80 mm). */
@@ -51,17 +77,17 @@ export function desktopPrintError(e: unknown): Error {
 }
 
 /** In the desktop app: print straight to a printer installed on this PC, no dialog. Without deviceName, the default printer. */
-export async function printHtmlOnDesktop(body: string, opts: { deviceName?: string; width?: '58' | '80' } = {}): Promise<void> {
+export async function printHtmlOnDesktop(body: string, opts: { deviceName?: string; width?: '58' | '80'; verify?: boolean } = {}): Promise<void> {
   const d = window.yormenuDesktop!;
   try {
-    await (opts.deviceName ? d.print(doc(body, ticketCss(opts.width)), { deviceName: opts.deviceName }) : d.print(doc(body, ticketCss(opts.width))));
+    await (opts.deviceName ? d.print(doc(body, ticketCss(opts.width)), { deviceName: opts.deviceName, verify: opts.verify }) : d.print(doc(body, ticketCss(opts.width))));
   } catch (e) { throw desktopPrintError(e); }
 }
 
 /** Print HTML through a hidden iframe (works with any USB/Bluetooth thermal printer set as default). */
 export function printHtml(body: string, css = BASE_CSS): Promise<void> {
   if (window.yormenuDesktop?.print) {
-    return window.yormenuDesktop.print(doc(body, css)).catch((e) => { throw desktopPrintError(e); });
+    return window.yormenuDesktop.print(doc(body, css)).then(() => reportPrinter(''), (e) => { const err = desktopPrintError(e); reportPrinter(err.message); throw err; });
   }
   return new Promise((resolve) => {
     const iframe = document.createElement('iframe');

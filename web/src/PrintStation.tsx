@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from './api';
 import { useLive } from './live';
 import { useSession } from './session';
-
-type Desktop = {
-  isDesktop: true;
-  print: (html: string) => Promise<void>;
-  printRaw?: (host: string, port: number, base64: string) => Promise<void>;
-};
-const desktop = () => (window as unknown as { yormenuDesktop?: Desktop }).yormenuDesktop;
+import { checkDevicePrinter, getDevicePrinter } from './devicePrinter';
+import { onPrinterReport, printRawOnDesktop } from './print';
 
 const KEY = 'yormenu.printStation';
 export function stationEnabled() { try { return localStorage.getItem(KEY) !== 'off'; } catch { return true; } }
@@ -16,15 +12,19 @@ export function setStationEnabled(on: boolean) { try { localStorage.setItem(KEY,
 
 /**
  * Runs inside the YorMenu desktop app on the counter PC: picks up KOT/bill print jobs
- * from the cloud and sends them to the LAN thermal printers. Shows a small status chip.
+ * from the cloud and sends them to the LAN thermal printers. Its chip at the top also shows
+ * the health of this device's own printer; tap it to open the Printer screen.
  */
 export default function PrintStation() {
-  const { can } = useSession();
-  const d = desktop();
+  const { can, me } = useSession();
+  const d = window.yormenuDesktop;
   const active = !!d?.printRaw && can('print.station') && stationEnabled();
   const busy = useRef(false);
   const again = useRef(false);
-  const [state, setState] = useState<{ printed: number; error: string }>({ printed: 0, error: '' });
+  /** Last problem of each printer (IP / MAC), so one printer working does not hide that the other is failing. */
+  const [failing, setFailing] = useState<Record<string, string>>({});
+  const [printed, setPrinted] = useState(0);
+  const [own, setOwn] = useState('');
 
   const work = useCallback(async () => {
     if (!active) return;
@@ -38,19 +38,21 @@ export default function PrintStation() {
       for (const j of jobs) {
         const { job } = await api.post<{ job: any }>(`/print-jobs/${j.id}/claim`);
         if (!job) continue;
+        const printer = job.target;
         try {
-          await d!.printRaw!(job.host, job.port, job.data);
+          await printRawOnDesktop(job, job.data);
           await api.post(`/print-jobs/${job.id}/done`, { ok: true });
-          setState((s) => ({ printed: s.printed + 1, error: '' }));
+          setPrinted((n) => n + 1);
+          setFailing(({ [printer]: _, ...rest }) => rest);
         } catch (e: any) {
-          const error = String(e?.message ?? e).slice(0, 200);
+          const error = String(e?.message ?? e).slice(0, 300);
           await api.post(`/print-jobs/${job.id}/done`, { ok: false, error }).catch(() => {});
-          setState((s) => ({ ...s, error: `${job.label}: ${error}` }));
+          setFailing((f) => ({ ...f, [printer]: `${job.label}: ${error}` }));
         }
       }
       } while (again.current);
     } catch { /* offline: next signal or tick retries */ } finally { busy.current = false; }
-  }, [active, d]);
+  }, [active]);
 
   useLive(['print:new', 'reconnect'], work);
   useEffect(() => {
@@ -60,10 +62,23 @@ export default function PrintStation() {
     return () => clearInterval(t);
   }, [active, work]);
 
-  if (!active) return null;
+  // This device's own printer: every print reports how it went, and a PC printer is checked before the rush, not during it.
+  useEffect(() => onPrinterReport(setOwn), []);
+  useEffect(() => {
+    if (!d?.listPrinters) return;
+    checkDevicePrinter();
+    const t = setInterval(checkDevicePrinter, 120_000);
+    return () => clearInterval(t);
+  }, [d]);
+
+  const error = own || Object.values(failing)[0] || '';
+  if (!active && !own) return null;
+  const s = me?.restaurant.settings;
+  const none = !getDevicePrinter() && !s?.hasKotPrinter && !s?.hasBillPrinter;
   return (
-    <span className={`pill ${state.error ? 'void' : 'served'}`} title={state.error || `This PC prints KOTs and bills (${state.printed} printed)`}>
-      🖨 {state.error ? 'Printer problem' : 'Print station'}
-    </span>
+    <Link to="/printer" className={`pill station-chip ${error ? 'void' : none ? 'unpaid' : 'served'}`}
+      title={error || (none ? 'No printer is set up yet. Tap to choose one.' : `This PC prints KOTs and bills (${printed} printed)`)}>
+      🖨 {error ? 'Printer problem' : none ? 'Set up printer' : 'Print station'}
+    </Link>
   );
 }

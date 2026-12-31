@@ -5,6 +5,9 @@ import { Loading, useAction, useLoad } from '../ui';
 import type { Settings as S } from '../types';
 import { LANGS } from '../i18n';
 import BackupCard from './Backup';
+import { FindNetworkPrinters, TestNetworkPrinters } from '../printerUi';
+import { hasPrinter, normaliseMac, printerProblem } from '../core/printers';
+import { Link } from 'react-router-dom';
 
 const COLOURS: [string, string][] = [
   ['#b91c1c', 'Red'], ['#c2410c', 'Orange'], ['#a16207', 'Mustard'], ['#15803d', 'Green'], ['#0f766e', 'Teal'],
@@ -30,14 +33,14 @@ type Data = { name: string; address: string; phone: string; gstin: string; setti
 
 export default function Settings() {
   const { refresh, me } = useSession();
-  const { data, error } = useLoad(() => api.get<Data>('/settings'));
+  const { data, error, reload } = useLoad(() => api.get<Data>('/settings'));
   const [f, setF] = useState<Data | null>(null);
   const { run, busy } = useAction();
   useEffect(() => { if (data) setF(data); }, [data]);
   if (!f) return <Loading error={error} />;
   const s = f.settings;
   const set = (patch: Partial<S>) => setF({ ...f, settings: { ...s, ...patch } });
-  const save = () => run(async () => { await api.put('/settings', f); await refresh(); }, 'Settings saved');
+  const save = () => run(async () => { await api.put('/settings', f); await refresh(); await reload(); }, 'Settings saved');
   return (
     <div className="page" style={{ maxWidth: 820 }}>
       <div className="page-head"><h1>Settings</h1><button className="btn primary" disabled={busy} onClick={save}>Save changes</button></div>
@@ -142,11 +145,14 @@ export default function Settings() {
           <p className="small muted" style={{ margin: 0 }}>
             For LAN/Wi-Fi ESC/POS printers. Keep the YorMenu desktop app open and logged in on the counter PC (same Wi-Fi as the printers):
             it prints every KOT and bill automatically. The 🖨 chip at the top of the desktop app shows it is working.
-            USB or Bluetooth printers work too: open the Kitchen screen on the device connected to the printer and tick “Auto-print KOTs”. Step-by-step guide and test print: Help → KOT / bill printer.
+            USB or Bluetooth printers work too: open the Kitchen screen on the device connected to the printer and tick “Auto-print KOTs”. The MAC address is on the printer's self-test page. With it, the counter PC finds the printer again when the router changes its IP. <Link to="/help?s=printer">Printer help</Link>
           </p>
           <label>Paper width<select value={s.paperWidth} onChange={(e) => set({ paperWidth: e.target.value as S['paperWidth'] })}><option value="80">80 mm (3 inch)</option><option value="58">58 mm (2 inch)</option></select></label>
           <PrinterField label="Kitchen (KOT) printer" value={s.kotPrinter} onChange={(v) => set({ kotPrinter: v })} />
           <PrinterField label="Bill printer" value={s.billPrinter} onChange={(v) => set({ billPrinter: v })} />
+          {JSON.stringify([s.kotPrinter, s.billPrinter, s.paperWidth]) !== JSON.stringify([data?.settings.kotPrinter, data?.settings.billPrinter, data?.settings.paperWidth])
+            ? <div className="row wrap"><button className="btn primary" disabled={busy} onClick={save}>Save printers</button><span className="small muted">Save first, then test.</span></div>
+            : <TestNetworkPrinters kot={hasPrinter(s.kotPrinter)} bill={hasPrinter(s.billPrinter)} />}
         </div>
 
         {me?.user.role === 'owner' && me.user.id !== 0 && <BackupCard />}
@@ -155,11 +161,21 @@ export default function Settings() {
   );
 }
 
-function PrinterField({ label, value, onChange }: { label: string; value: { host: string; port: number } | null; onChange: (v: { host: string; port: number } | null) => void }) {
+type PrinterValue = { host: string; port: number; mac?: string };
+function PrinterField({ label, value, onChange }: { label: string; value: PrinterValue | null; onChange: (v: PrinterValue | null) => void }) {
+  const v = { host: '', port: 9100, mac: '', ...value };
+  const set = (patch: Partial<PrinterValue>) => { const n = { ...v, ...patch }; onChange(n.host || n.mac ? n : null); };
+  const problem = printerProblem(v);
   return (
-    <div className="row">
-      <label className="grow">{label} IP<input value={value?.host ?? ''} placeholder="e.g. 192.168.1.50" onChange={(e) => onChange(e.target.value ? { host: e.target.value, port: value?.port ?? 9100 } : null)} /></label>
-      <label style={{ width: 100 }}>Port<input inputMode="numeric" value={value?.port ?? 9100} disabled={!value} onChange={(e) => value && onChange({ ...value, port: Number(e.target.value) || 9100 })} /></label>
+    <div className="stack" style={{ gap: 6 }}>
+      <b>{label}</b>
+      <div className="row wrap">
+        <label style={{ flex: '1 1 150px' }}>IP address<input value={v.host} placeholder="e.g. 192.168.1.50" onChange={(e) => set({ host: e.target.value.trim() })} /></label>
+        <label style={{ flex: '1 1 190px' }}>MAC address<input value={v.mac} placeholder="e.g. 00-1A-2B-3C-4D-5E" onChange={(e) => set({ mac: e.target.value.trim() })} onBlur={() => { const m = normaliseMac(v.mac); if (m && m !== v.mac) set({ mac: m }); }} /></label>
+        <label style={{ width: 90 }}>Port<input inputMode="numeric" value={v.port} disabled={!value} onChange={(e) => set({ port: Number(e.target.value.replace(/\D/g, '')) || 9100 })} /></label>
+      </div>
+      {problem && <div className="err">{problem}</div>}
+      <FindNetworkPrinters port={v.port} action="Use this" onPick={(p) => set({ host: p.host, port: p.port, mac: p.mac })} />
     </div>
   );
 }

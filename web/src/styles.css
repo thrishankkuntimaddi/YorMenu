@@ -670,6 +670,15 @@ table.list tr.click { cursor: pointer; } table.list tr.click:hover td { backgrou
 }
 .toast { pointer-events: auto; padding: 8px 8px 8px 14px; font-size: 13.5px; line-height: 1.3; box-shadow: 0 10px 28px -6px rgba(34, 26, 20, .4); }
 .toast-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Errors say what to do: never cut them off. */
+.toast.err .toast-text { -webkit-line-clamp: 10; }
+.printer-problem { border: 2px solid var(--danger); }
+a.station-chip { text-decoration: none; }
+.trouble { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.trouble summary { cursor: pointer; }
+.trouble[open] summary { margin-bottom: 10px; }
+.topbar .help-btn { color: var(--paper); }
+@media (max-width: 767px) { .help-btn span { display: none; } }
 .toast-x { flex: none; border: 0; background: rgba(255, 255, 255, .18); color: inherit; border-radius: 8px; width: 30px; height: 30px; cursor: pointer; font-size: 13px; }
 .toast-x:hover { background: rgba(255, 255, 255, .3); }
 @media (max-width: 767px) {

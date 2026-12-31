@@ -73,9 +73,9 @@ at your `poelys.com` DNS provider. HTTPS is automatic. Also add the domain under
 
 | Printer | Setup |
 |---|---|
-| LAN / Wi-Fi ESC/POS | Print its IP (hold FEED while switching on), reserve the IP in the router, enter it in Settings → *Network thermal printers* (port 9100). Keep the desktop app open and logged in on the counter PC on the same Wi-Fi; the 🖨 chip shows it is printing. |
+| LAN / Wi-Fi ESC/POS | Print its self-test page (hold FEED while switching on) and enter its MAC and/or IP address, or search for it, in Settings → *Network thermal printers* (port 9100). Keep the desktop app open and logged in on the counter PC on the same Wi-Fi; the 🖨 chip shows it is printing. |
 | USB on the counter PC | Install its driver and set it as default printer (80 mm). In the desktop app pick it in *Printer* → *USB (installed on this PC)* (pick again after swapping printers). Bills/KOTs print with no dialog. Kitchen screen → *Auto-print KOTs*. |
-| Bluetooth + Android | Pair, install RawBT, Kitchen screen → *Auto-print KOTs*. |
+| Bluetooth + Android | Pair, pick it in the Android app under *Printer* → *Bluetooth*, tick *Print KOTs here*, Kitchen screen → *Auto-print KOTs*. |
 
 ## What the MVP leaves out (needs a paid plan or later work)
 
