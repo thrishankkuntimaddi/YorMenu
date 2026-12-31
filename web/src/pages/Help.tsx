@@ -156,8 +156,9 @@ function KotGuide({ canTest }: { canTest: boolean }) {
         <ol className="steps">
           <li>Install the printer driver from the maker (Windows) and print a test page from Windows so you know it works.</li>
           <li>Set it as the <b>default printer</b>, with paper size 80 mm (or 58 mm) and no margins.</li>
+          <li>In the YorMenu desktop app open <b>Printer</b> (or the YorMenu menu → Printer for this device), choose <b>USB (installed on this PC)</b>, tap <b>Find printers on this PC</b> and pick it. A test slip prints. If you ever change the printer, pick the new one here again.</li>
           <li>On that computer open the <b>Kitchen</b> screen and tick <b>Auto-print KOTs</b>. Keep that screen open.</li>
-          <li>In the YorMenu desktop app printing goes straight to the default printer without a pop-up. In Chrome, start it with <code>--kiosk-printing</code> for the same.</li>
+          <li>In the YorMenu desktop app printing goes straight to that printer without a pop-up. In Chrome, start it with <code>--kiosk-printing</code> for the same.</li>
         </ol>
       </div>
       <div className="card pad stack">

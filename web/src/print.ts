@@ -17,24 +17,60 @@ const BASE_CSS = `
   .row { display: flex; justify-content: space-between; gap: 8px; }
 `;
 
-/** Print HTML through a hidden iframe (works with any USB/Bluetooth thermal printer set as default). */
+export type SystemPrinter = { name: string; displayName: string; description: string; virtual: boolean };
+
 declare global {
-  interface Window { yormenuDesktop?: { isDesktop: true; print: (html: string) => Promise<void>; printRaw?: (host: string, port: number, base64: string) => Promise<void> } }
+  interface Window {
+    yormenuDesktop?: {
+      isDesktop: true;
+      /** The second argument and listPrinters only exist in desktop apps built after 1.0.4. */
+      print: (html: string, opts?: { deviceName?: string }) => Promise<void>;
+      listPrinters?: () => Promise<{ printers: SystemPrinter[]; help: string }>;
+      printRaw?: (host: string, port: number, base64: string) => Promise<void>;
+    };
+  }
 }
 
+/** Ticket CSS for the paper width (the default is 80 mm). */
+export const ticketCss = (widthMm: '58' | '80' = '80') => (widthMm === '80' ? BASE_CSS : BASE_CSS.replace(/80mm/g, `${widthMm}mm`).replace('padding: 4mm 3mm', 'padding: 3mm 2mm'));
+
+const doc = (body: string, css: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${body}</body></html>`;
+
+/**
+ * Turn a desktop-app print error into words for the counter staff. Older desktop apps pass
+ * Electron's raw message, e.g. "Error invoking remote method 'print:html': Error: Failed to
+ * enumerate printers", which is what Windows gives when it has no default printer and cannot
+ * list its printers (often after a printer is swapped, or when the Print Spooler has stopped).
+ */
+export function desktopPrintError(e: unknown): Error {
+  const msg = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '');
+  if (/enumerate printers|no printers available|invalid devicename/i.test(msg)) {
+    return new Error('This PC could not find its printer. In Windows Settings → Printers & scanners, check the new printer is listed (install its driver if not) and set it as the default printer, then print again. If no printer is listed, restart the PC. A Wi-Fi / LAN printer can be set up by IP in YorMenu → Printer.');
+  }
+  return new Error(msg);
+}
+
+/** In the desktop app: print straight to a printer installed on this PC, no dialog. Without deviceName, the default printer. */
+export async function printHtmlOnDesktop(body: string, opts: { deviceName?: string; width?: '58' | '80' } = {}): Promise<void> {
+  const d = window.yormenuDesktop!;
+  try {
+    await (opts.deviceName ? d.print(doc(body, ticketCss(opts.width)), { deviceName: opts.deviceName }) : d.print(doc(body, ticketCss(opts.width))));
+  } catch (e) { throw desktopPrintError(e); }
+}
+
+/** Print HTML through a hidden iframe (works with any USB/Bluetooth thermal printer set as default). */
 export function printHtml(body: string, css = BASE_CSS): Promise<void> {
-  // In the desktop app: print straight to the default printer, no dialog.
   if (window.yormenuDesktop?.print) {
-    return window.yormenuDesktop.print(`<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${body}</body></html>`);
+    return window.yormenuDesktop.print(doc(body, css)).catch((e) => { throw desktopPrintError(e); });
   }
   return new Promise((resolve) => {
     const iframe = document.createElement('iframe');
     iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
     document.body.appendChild(iframe);
-    const doc = iframe.contentDocument!;
-    doc.open();
-    doc.write(`<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${body}</body></html>`);
-    doc.close();
+    const d = iframe.contentDocument!;
+    d.open();
+    d.write(doc(body, css));
+    d.close();
     const done = () => { setTimeout(() => iframe.remove(), 500); resolve(); };
     setTimeout(() => {
       iframe.contentWindow!.focus();

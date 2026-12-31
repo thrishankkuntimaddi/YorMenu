@@ -33,8 +33,11 @@ function sendRaw(host, port, data, timeoutMs = 6000) {
     const finish = (err) => { if (done) return; done = true; sock.destroy(); err ? reject(err) : resolve(); };
     sock.setTimeout(timeoutMs);
     sock.on('connect', () => sock.end(data, () => setTimeout(() => finish(), 200)));
-    sock.on('timeout', () => finish(new Error(`printer at ${host}:${port} did not answer`)));
-    sock.on('error', (e) => finish(new Error(e.code === 'ECONNREFUSED' ? `printer at ${host}:${port} refused the connection` : e.message)));
+    sock.on('timeout', () => finish(new Error(`printer at ${host}:${port} did not answer. Check it is on and on the same Wi-Fi / LAN, and that its IP address has not changed (print its self-test page)`)));
+    sock.on('error', (e) => finish(new Error(
+      e.code === 'ECONNREFUSED' ? `printer at ${host}:${port} refused the connection (check the port, usually 9100)`
+        : e.code === 'EHOSTUNREACH' || e.code === 'ENETUNREACH' ? `printer at ${host} cannot be reached from this PC. Check both are on the same Wi-Fi / LAN and the printer's IP address has not changed`
+          : e.message)));
   });
 }
 
@@ -47,16 +50,105 @@ ipcMain.handle('print:raw', async (_e, host, port, base64) => {
   await sendRaw(host, p, data);
 });
 
-/** Silent printing to the Windows/Mac default printer (USB thermal printer). */
-ipcMain.handle('print:html', async (_e, html) => {
+// ---- Printers installed on this PC (USB thermal printers, or any printer added in the OS) ----
+
+// "Printers" the OS adds by itself that are not receipt printers. Printing a KOT to one of these
+// silently fails or opens a save-file window, so they are never picked automatically.
+const VIRTUAL_PRINTER = /pdf|xps|onenote|fax|send to|document writer|print to file|anydesk|cutepdf|snagit/i;
+
+const exec = (file, args) => new Promise((resolve) => {
+  require('node:child_process').execFile(file, args, { timeout: 4000, windowsHide: true }, (err, stdout) => resolve(err ? '' : String(stdout)));
+});
+
+/** Windows can only list or reach printers while its Print Spooler service runs. */
+async function spoolerStopped() {
+  if (process.platform !== 'win32') return false;
+  const out = await exec('sc', ['query', 'Spooler']);
+  return !!out && !/RUNNING/i.test(out);
+}
+
+/** Plain-language reason for "the OS would not list or open its printers". */
+async function noPrintersHelp() {
+  if (await spoolerStopped()) {
+    return 'Windows printing is switched off on this PC (the Print Spooler service is stopped). Restart the PC, or start "Print Spooler" in Windows Services, then print again. A Wi-Fi / LAN printer can print by its IP address without it: YorMenu menu → Printer for this device.';
+  }
+  if (process.platform === 'win32') {
+    return 'Windows did not report any printer. Check the new printer is switched on, its USB cable is in, and it shows in Windows Settings → Bluetooth & devices → Printers & scanners (install its driver if it does not). Then choose it in YorMenu menu → Printer for this device.';
+  }
+  if (process.platform === 'darwin') {
+    return 'macOS did not report any printer. Add the printer in System Settings → Printers & Scanners, then choose it in YorMenu menu → Printer for this device.';
+  }
+  return 'This computer did not report any printer. Add the printer in the system printer settings (CUPS), then choose it in YorMenu menu → Printer for this device.';
+}
+
+async function systemPrinters(webContents) {
+  // getPrintersAsync never rejects: when the OS cannot list its printers it simply returns [].
+  const list = await webContents.getPrintersAsync();
+  return list.map((p) => ({
+    name: p.name,
+    displayName: p.displayName || p.name,
+    description: p.description || '',
+    virtual: VIRTUAL_PRINTER.test(`${p.name} ${p.displayName} ${p.description}`),
+  }));
+}
+
+ipcMain.handle('printers:list', async (e) => {
+  const printers = await systemPrinters(e.sender);
+  return { printers, help: printers.length ? '' : await noPrintersHelp() };
+});
+
+function printOnce(w, deviceName) {
+  return new Promise((resolve, reject) => w.webContents.print(
+    { silent: true, printBackground: true, margins: { marginType: 'none' }, ...(deviceName ? { deviceName } : {}) },
+    (ok, reason) => (ok ? resolve() : reject(new Error(reason || 'Print failed'))),
+  ));
+}
+
+/** Electron's words when the OS could not give it a printer to use. */
+const NO_PRINTER = /enumerate printers|no printers available|invalid devicename/i;
+
+/**
+ * Silent printing of an HTML ticket to a printer installed on this PC.
+ * `deviceName` is the printer chosen in "Printer for this device"; without one, the OS default.
+ * Never leaves the job to Electron's own guess: when Windows has no default printer (for
+ * example after the old printer was removed) Electron picks the first printer it can list,
+ * which may be "Microsoft Print to PDF", or fails with "Failed to enumerate printers".
+ */
+ipcMain.handle('print:html', async (e, html, opts) => {
   if (typeof html !== 'string' || html.length > 500_000) throw new Error('Bad print job');
+  const wanted = typeof opts?.deviceName === 'string' ? opts.deviceName.slice(0, 300) : '';
+  let deviceName = '';
+  if (wanted) {
+    const printers = await systemPrinters(e.sender);
+    if (!printers.length) throw new Error(await noPrintersHelp());
+    const match = printers.find((p) => p.name === wanted) || printers.find((p) => p.displayName === wanted);
+    if (!match) {
+      throw new Error(`The printer "${wanted}" is not installed on this PC any more (was it replaced?). Choose the new printer in YorMenu menu → Printer for this device.`);
+    }
+    deviceName = match.name;
+  }
   const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
   try {
     await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-    await new Promise((resolve, reject) => w.webContents.print(
-      { silent: true, printBackground: true, margins: { marginType: 'none' } },
-      (ok, reason) => (ok ? resolve() : reject(new Error(reason || 'Print failed'))),
-    ));
+    if (deviceName) {
+      try { return await printOnce(w, deviceName); } catch (err) {
+        if (!NO_PRINTER.test(String(err?.message))) throw err;
+        throw new Error(`Could not open the printer "${wanted}". ${await noPrintersHelp()}`);
+      }
+    }
+    try {
+      // Nothing chosen yet: the OS default printer, as before.
+      return await printOnce(w, '');
+    } catch (err) {
+      if (!NO_PRINTER.test(String(err?.message))) throw err;
+      const real = (await systemPrinters(e.sender)).filter((p) => !p.virtual);
+      // No default printer. If this PC has exactly one real printer, that is the one.
+      if (real.length === 1) return await printOnce(w, real[0].name);
+      if (real.length > 1) {
+        throw new Error(`This PC has no default printer, and ${real.length} printers are installed. Choose the KOT / bill printer in YorMenu menu → Printer for this device.`);
+      }
+      throw new Error(await noPrintersHelp());
+    }
   } finally { w.destroy(); }
 });
 
@@ -126,6 +218,7 @@ function buildMenu() {
       submenu: [
         { label: 'Home', accelerator: 'CmdOrCtrl+H', click: () => win?.loadURL(`${APP_URL}/login`) },
         { label: 'Start YorMenu when the computer starts', type: 'checkbox', checked: login.openAtLogin, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked }) },
+        { label: 'Printer for this device…', click: () => win?.loadURL(`${APP_URL}/printer`) },
         { label: 'Printer setup guide', click: () => win?.loadURL(`${APP_URL}/help`) },
         { label: 'Contact YorMenu support…', click: () => { showSupport(); } },
         { label: 'Check for updates…', click: () => { checkForUpdate(true); } },
