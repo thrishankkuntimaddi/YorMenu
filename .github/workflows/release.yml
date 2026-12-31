@@ -130,7 +130,7 @@ jobs:
           files: dist/*
           body: |
             **Download for your device**
-            - Android phone: `YorMenu-Android.apk` (allow "Install unknown apps")
+            - Android phone: `YorMenu-Android.apk` (allow "Install unknown apps"). If your app is older than 1.0.8, uninstall it first (one time only; your data is safe online)
             - Windows counter PC: `YorMenu-Windows-Setup.exe` (click *More info → Run anyway* on the blue warning)
             - Mac: `YorMenu-Mac-AppleSilicon.dmg` (M1/M2/M3/M4) or `YorMenu-Mac-Intel.dmg`.
               Drag YorMenu to Applications and open it. If macOS says it "could not verify" the app, open

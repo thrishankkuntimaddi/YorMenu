@@ -7,14 +7,17 @@ import { useEffect, useState } from 'react';
 const REPO = 'thrishankkuntimaddi/YorMenu';
 type Cap = { isNativePlatform?: () => boolean; nativePromise?: (p: string, m: string, o?: object) => Promise<any> };
 
-const newer = (a: string, b: string) => {
+/** Apps before this version were signed with throwaway keys. Android will not install an update over them. */
+const FIRST_PERMANENT_KEY = '1.0.8';
+
+export const newer = (a: string, b: string) => {
   const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
   return false;
 };
 
 export function useAppUpdate() {
-  const [update, setUpdate] = useState<{ version: string; url: string } | null>(null);
+  const [update, setUpdate] = useState<{ version: string; url: string; reinstall: boolean } | null>(null);
   useEffect(() => {
     const cap = (window as unknown as { Capacitor?: Cap }).Capacitor;
     if (!cap?.isNativePlatform?.() || !cap.nativePromise) return;
@@ -28,12 +31,15 @@ export function useAppUpdate() {
       const latest = String(rel.tag_name || '').replace(/^v/, '');
       try { localStorage.setItem('yormenu.updateChecked', day); } catch { /* ignore */ }
       if (latest && info?.version && newer(latest, info.version)) {
-        setUpdate({ version: latest, url: `https://github.com/${REPO}/releases/download/${rel.tag_name}/YorMenu-Android.apk` });
+        setUpdate({ version: latest, reinstall: needsReinstall(info.version), url: `https://github.com/${REPO}/releases/download/${rel.tag_name}/YorMenu-Android.apk` });
       }
     })().catch(() => {});
   }, []);
   return update;
 }
+
+/** Must the installed app be uninstalled before the update can be installed? */
+export const needsReinstall = (installed: string) => newer(FIRST_PERMANENT_KEY, installed);
 
 /** The main script of the website this screen was loaded from (its name changes with every release). */
 const scriptOf = (html: string) => /\/assets\/index-[\w-]+\.js/.exec(html)?.[0] ?? null;
@@ -81,8 +87,8 @@ export function UpdateBanner() {
   if (!u || hide) return null;
   return (
     <div className="banner no-print row" style={{ justifyContent: 'center', flexWrap: 'wrap' }}>
-      <span>New YorMenu app {u.version} is available.</span>
-      <a className="btn sm primary" href={u.url} target="_blank" rel="noreferrer">Update</a>
+      <span>New YorMenu app {u.version} is available.{u.reinstall && <> <b>This one time:</b> tap Download, then uninstall YorMenu from this phone, then open the downloaded file to install it. Have your restaurant code, username and password ready. Your orders and bills are safe online.</>}</span>
+      <a className="btn sm primary" href={u.url} target="_blank" rel="noreferrer">{u.reinstall ? 'Download' : 'Update'}</a>
       <button className="btn sm ghost" onClick={() => setHide(true)}>Later</button>
     </div>
   );
