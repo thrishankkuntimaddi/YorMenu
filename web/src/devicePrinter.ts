@@ -54,6 +54,19 @@ const native = (method: string, options: object = {}) => cap()!.nativePromise!('
 export async function listBluetooth(): Promise<{ name: string; address: string }[]> {
   return (await native('listBluetooth')).devices ?? [];
 }
+/** Newer versions of the Android app can find and pair a printer themselves. Older ones only list printers paired in the phone's settings. */
+export function canScanBluetooth(): boolean {
+  const headers = (window as unknown as { Capacitor?: { PluginHeaders?: { name: string; methods: { name: string }[] }[] } }).Capacitor?.PluginHeaders;
+  return !!headers?.find((h) => h.name === 'YorPrinter')?.methods.some((m) => m.name === 'scanBluetooth');
+}
+export type FoundBluetooth = { name: string; address: string; paired: boolean; printer: boolean };
+/** Bluetooth devices switched on nearby, printers first. Takes about 12 seconds. */
+export async function scanBluetooth(): Promise<FoundBluetooth[]> {
+  const all: FoundBluetooth[] = (await native('scanBluetooth')).devices ?? [];
+  return all.sort((a, b) => Number(b.printer) - Number(a.printer) || Number(b.paired) - Number(a.paired));
+}
+export const pairBluetooth = (address: string): Promise<void> => native('pairBluetooth', { address });
+
 export async function listUsb(): Promise<{ name: string; vendorId: number; productId: number }[]> {
   return (await native('listUsb')).devices ?? [];
 }

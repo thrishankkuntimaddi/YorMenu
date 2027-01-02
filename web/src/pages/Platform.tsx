@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, tokens } from '../api';
+import { strongPassword } from '../core/validate';
 import { Loading, Modal, useAction, useLoad } from '../ui';
 import { dateTimeOf, ROLE_LABEL } from '../format';
 import { Icon } from '../icons';
@@ -315,7 +316,7 @@ function ResetLogin({ rid, user, onClose }: { rid: number; user: any; onClose: (
   const { run, busy } = useAction();
   return (
     <Modal title={`Reset password for ${user.name}`} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || pw.length < 6} onClick={() => run(async () => { await P.post(`/platform/restaurants/${rid}/reset-login`, { userId: user.id, password: pw }); onClose(); }, 'Password reset. Tell the owner on the phone.')}>Reset</button></>}>
+      <button className="btn primary" disabled={busy || !strongPassword(pw)} onClick={() => run(async () => { await P.post(`/platform/restaurants/${rid}/reset-login`, { userId: user.id, password: pw }); onClose(); }, 'Password reset. Tell the owner on the phone.')}>Reset</button></>}>
       <div className="small muted">Only do this after confirming on the phone that you are talking to {user.name}. They will be logged out everywhere and the restaurant's Activity log records it.</div>
       <label>New temporary password<input value={pw} onChange={(e) => setPw(e.target.value)} /></label>
     </Modal>

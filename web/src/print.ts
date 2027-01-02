@@ -130,6 +130,7 @@ export function billHtml(b: BillTicket): string {
     <div>Name: ${esc(b.customer || '')}</div><hr>
     <div class="row"><span>Date: ${esc(b.date)}</span><span class="b">${esc(b.where)}</span></div>
     <div class="row"><span>Cashier: ${esc(b.cashier)}</span><span>Bill No.: <b>${esc(b.billNo)}</b></span></div>
+    ${b.billId && b.printBillId ? `<div>Bill ID: <b>${esc(b.billId)}</b></div>` : ''}
     <hr>
     <table>
       <tr><th>Item</th><th class="r">Qty.</th><th class="r">Price</th><th class="r">Amount</th></tr>

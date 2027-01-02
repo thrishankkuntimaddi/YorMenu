@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
@@ -18,6 +19,8 @@ import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
@@ -32,12 +35,14 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 /**
  * Prints receipts straight from the phone or tablet to a thermal (ESC/POS) printer:
- *  - Bluetooth: portable printers paired in the phone's Bluetooth settings
+ *  - Bluetooth: portable printers, found and paired here or in the phone's Bluetooth settings
  *  - USB: printers on a USB / OTG cable
  *  - Wi-Fi / LAN: network printers (usually port 9100)
  * The website makes the ESC/POS bytes; this only delivers them.
@@ -100,6 +105,120 @@ public class YorPrinterPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("devices", list);
         call.resolve(ret);
+    }
+
+    /** Looks for printers that are switched on nearby, so nobody has to go to the phone's settings. */
+    @PluginMethod
+    public void scanBluetooth(PluginCall call) {
+        if (!hasBt()) {
+            requestPermissionForAlias(btAlias(), call, "btScanAfterPermission");
+            return;
+        }
+        doScan(call);
+    }
+
+    @PermissionCallback
+    private void btScanAfterPermission(PluginCall call) {
+        if (!hasBt()) {
+            call.reject("Allow \"Nearby devices\" for YorMenu to use Bluetooth printers");
+            return;
+        }
+        doScan(call);
+    }
+
+    private static final int IMAGING = 0x0600; // BluetoothClass.Device.Major.IMAGING: printers and scanners
+
+    @SuppressLint("MissingPermission")
+    private JSObject describe(BluetoothDevice d) {
+        JSObject o = new JSObject();
+        BluetoothClass c = d.getBluetoothClass();
+        o.put("name", d.getName() == null ? d.getAddress() : d.getName());
+        o.put("address", d.getAddress());
+        o.put("paired", d.getBondState() == BluetoothDevice.BOND_BONDED);
+        o.put("printer", c != null && c.getMajorDeviceClass() == IMAGING);
+        return o;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void doScan(PluginCall call) {
+        final BluetoothAdapter adapter = adapter();
+        if (adapter == null) { call.reject("This device has no Bluetooth"); return; }
+        if (!adapter.isEnabled()) { call.reject("Turn on Bluetooth first"); return; }
+        final Map<String, JSObject> found = new LinkedHashMap<>();
+        for (BluetoothDevice d : adapter.getBondedDevices()) found.put(d.getAddress(), describe(d));
+        final Handler main = new Handler(Looper.getMainLooper());
+        final boolean[] finished = { false };
+        final BroadcastReceiver[] receiver = new BroadcastReceiver[1];
+        final Runnable finish = () -> {
+            if (finished[0]) return;
+            finished[0] = true;
+            try { getContext().unregisterReceiver(receiver[0]); } catch (Exception ignored) { }
+            try { adapter.cancelDiscovery(); } catch (Exception ignored) { }
+            JSArray list = new JSArray();
+            for (JSObject o : found.values()) list.put(o);
+            JSObject ret = new JSObject();
+            ret.put("devices", list);
+            call.resolve(ret);
+        };
+        receiver[0] = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(intent.getAction())) { finish.run(); return; }
+                BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                // Without a name it can't be recognised in the list, and printers always send one.
+                if (d != null && d.getName() != null) found.put(d.getAddress(), describe(d));
+            }
+        };
+        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        // These come from Android's Bluetooth service, which counts as another app. No other app is allowed to send them.
+        ContextCompat.registerReceiver(getContext(), receiver[0], filter, ContextCompat.RECEIVER_EXPORTED);
+        // Android before 12 finds nothing without the location permission, which YorMenu does not ask for: paired printers are still listed.
+        if (!adapter.startDiscovery()) { main.post(finish); return; }
+        main.postDelayed(finish, 14000);
+    }
+
+    @PluginMethod
+    public void pairBluetooth(PluginCall call) {
+        if (!hasBt()) { call.reject("Allow \"Nearby devices\" for YorMenu to use Bluetooth printers"); return; }
+        doPair(call);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void doPair(PluginCall call) {
+        BluetoothAdapter adapter = adapter();
+        final String address = call.getString("address");
+        if (adapter == null || !adapter.isEnabled()) { call.reject("Turn on Bluetooth first"); return; }
+        if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)) { call.reject("Printer missing"); return; }
+        adapter.cancelDiscovery();
+        final BluetoothDevice device = adapter.getRemoteDevice(address);
+        if (device.getBondState() == BluetoothDevice.BOND_BONDED) { call.resolve(); return; }
+        final Handler main = new Handler(Looper.getMainLooper());
+        final boolean[] finished = { false };
+        final BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
+                if (finished[0] || d == null || !address.equals(d.getAddress()) || state == BluetoothDevice.BOND_BONDING) return;
+                finished[0] = true;
+                try { getContext().unregisterReceiver(this); } catch (Exception ignored) { }
+                if (state == BluetoothDevice.BOND_BONDED) call.resolve();
+                else call.reject("Not paired. The PIN is usually 0000 or 1234. Switch the printer off and on, then try again.");
+            }
+        };
+        ContextCompat.registerReceiver(getContext(), receiver, new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED);
+        main.postDelayed(() -> {
+            if (finished[0]) return;
+            finished[0] = true;
+            try { getContext().unregisterReceiver(receiver); } catch (Exception ignored) { }
+            call.reject("The printer did not answer. Is it switched on and close by?");
+        }, 45000);
+        if (!device.createBond() && !finished[0]) {
+            finished[0] = true;
+            try { getContext().unregisterReceiver(receiver); } catch (Exception ignored) { }
+            call.reject("Could not start pairing. Switch the printer off and on, then try again.");
+        }
     }
 
     @PluginMethod

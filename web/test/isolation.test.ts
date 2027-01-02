@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { setup, device } from './helpers.js';
+import { PROJECT, setup, device } from './helpers.js';
 import { collection, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
 
 describe('tenant isolation', () => {
@@ -101,7 +101,7 @@ describe('new restaurants start empty', () => {
     const s = await setup();
     // As if someone cleaned up data by hand in the Firebase console: the counter is gone, A and B's data is not.
     const [h, port] = (process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080').split(':');
-    await fetch(`http://${h}:${port}/v1/projects/${process.env.GCLOUD_PROJECT ?? 'demo-yormenu'}/databases/(default)/documents/counters/restaurants`,
+    await fetch(`http://${h}:${port}/v1/projects/${PROJECT}/databases/(default)/documents/counters/restaurants`,
       { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
     const p = await s.platformLogin();
     const made = await p.post('/api/platform/restaurants', { name: 'Fresh Cafe', owner: { name: 'New Owner', username: 'owner', password: 'fresh123' } });
@@ -137,8 +137,8 @@ describe('roles', () => {
     expect((await cleaner.get('/api/kitchen')).status).toBe(403);
     expect((await cleaner.get('/api/cleaning')).status).toBe(200);
     // Managers can't create owners; owners can.
-    expect((await manager.post('/api/staff', { name: 'X', username: 'xowner', role: 'owner', password: 'secret1' })).status).toBe(403);
-    expect((await manager.post('/api/staff', { name: 'New', username: 'server9', role: 'server', password: 'secret1' })).status).toBe(201);
+    expect((await manager.post('/api/staff', { name: 'X', username: 'xowner', role: 'owner', password: 'secret12' })).status).toBe(403);
+    expect((await manager.post('/api/staff', { name: 'New', username: 'server9', role: 'server', password: 'secret12' })).status).toBe(201);
     expect((await manager.put('/api/settings', {})).status).toBe(403);
   });
 });

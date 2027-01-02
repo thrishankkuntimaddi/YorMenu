@@ -9,6 +9,7 @@ import { kotEscPos, KotTicket, toBase64 } from '../printing.js';
 import { hasPrinter, type NetPrinter } from '../printers.js';
 import { fmtDateTime } from '../time.js';
 import { assertSubscribed } from '../subscription.js';
+import { billCode } from '../billId.js';
 
 export type Ctx = { t: Tenant; userId: number; role: Role; perms: ReadonlySet<Permission>; rt: Realtime };
 const ALL_PERMS: ReadonlySet<Permission> = new Set(PERMISSIONS);
@@ -81,7 +82,7 @@ export async function orderDetail(t: Tenant, id: number, perms?: ReadonlySet<Per
   let billOut: Row | null = null;
   if (o.bill_id) {
     if (bill && bill.status !== 'void') {
-      billOut = { ...bill, breakdown: JSON.parse(bill.breakdown), cashier_name: await t.userName(bill.cashier_id), bill_label: `${settings.billPrefix}${bill.bill_no}` };
+      billOut = { ...bill, bill_code: billCode(bill), breakdown: JSON.parse(bill.breakdown), cashier_name: await t.userName(bill.cashier_id), bill_label: `${settings.billPrefix}${bill.bill_no}` };
     }
   }
   const hidePhone = perms && !perms.has('customer.viewPhone');
@@ -173,7 +174,7 @@ export async function updateOrder(ctx: Ctx, orderId: number, patch: {
 export type KotLine = { menuItemId: number; qty: number; note?: string };
 
 /** "Start cooking": sends only the new items to the kitchen as one KOT. */
-export async function addKot(ctx: Ctx, orderId: number, lines: KotLine[], source: 'staff' | 'qr' = 'staff') {
+export async function addKot(ctx: Ctx, orderId: number, lines: KotLine[], source: 'staff' | 'qr' | 'kiosk' = 'staff') {
   need(ctx, 'order.kot');
   const { t } = ctx;
   if (!lines.length) throw badRequest('Add at least one item');
@@ -217,10 +218,10 @@ export async function addKot(ctx: Ctx, orderId: number, lines: KotLine[], source
 
   changed(ctx, orderId);
   ctx.rt.emit(t.rid, 'kot:new', { kotId, orderId });
-  if (settings.businessMode !== 'counter') await alertRoles(ctx, ['chef'], orderId, 'kot', (w) => `New KOT · ${w} · ${lines.reduce((s, l) => s + l.qty, 0)} items${source === 'qr' ? ' (from guest phone)' : ''}`);
+  if (settings.businessMode !== 'counter') await alertRoles(ctx, ['chef'], orderId, 'kot', (w) => `New KOT · ${w} · ${lines.reduce((s, l) => s + l.qty, 0)} items${source === 'qr' ? ' (from guest phone)' : source === 'kiosk' ? ' (touch screen)' : ''}`);
   // A network KOT printer is reached through the counter PC (desktop app print station).
   if (hasPrinter(settings.kotPrinter) && settings.businessMode !== 'counter') {
-    const ticket = await kotTicket(t, kotId);
+    const ticket = await kotTicket(t, kotId, orderId);
     if (ticket.items.length) {
       await queuePrint(ctx, 'kot', settings.kotPrinter, kotEscPos(ticket, settings.paperWidth === '58' ? 32 : 48), `KOT #${ticket.kotNo} ${ticket.where}`, { kotId, orderId });
     }
@@ -247,15 +248,15 @@ async function findOrderBy(t: Tenant, field: 'item_ids' | 'kot_ids', id: number)
   return rows[0];
 }
 
-export async function kotTicket(t: Tenant, kotId: number): Promise<KotTicket & { orderId: number }> {
-  const o = await withLabels(t, await findOrderBy(t, 'kot_ids', kotId));
+export async function kotTicket(t: Tenant, kotId: number, orderId?: number): Promise<KotTicket & { orderId: number }> {
+  const o = await withLabels(t, orderId ? await loadOrder(t, orderId) : await findOrderBy(t, 'kot_ids', kotId));
   const k = (o.kots as Row[]).find((x) => x.id === kotId)!;
   const items = (o.items as Row[]).filter((i) => i.kot_id === kotId && i.kitchen && i.status !== 'cancelled')
     .map((i) => ({ name: i.name, qty: i.qty, note: i.note }));
   const settings = await settingsOf(t);
   return {
     orderId: o.id, restaurant: (await t.restaurant()).name, kotNo: k.kot_no, where: orderWhere(o),
-    createdAt: fmtDateTime(settings.timezone, k.created_at), by: (await t.userName(k.created_by)) ?? (k.source === 'qr' ? 'QR' : ''), items,
+    createdAt: fmtDateTime(settings.timezone, k.created_at), by: (await t.userName(k.created_by)) ?? (k.source === 'qr' ? 'QR' : k.source === 'kiosk' ? 'Touch screen' : ''), items,
   };
 }
 
@@ -459,6 +460,49 @@ export async function quickBill(ctx: Ctx, input: {
   const billed = await generateBill(quick, order.id, input.discount ?? null, true);
   if (!input.method) return billed;
   return payBill(quick, billed.bill!.id, [{ method: input.method, amount: billed.bill!.grand_total }]);
+}
+
+/**
+ * An order placed by a customer on the shop's touch screen. It goes straight to the kitchen and is
+ * paid at the counter; the order number is what the customer is called by.
+ */
+export async function kioskOrder(ctx: Ctx, input: { type: 'dine_in' | 'takeaway'; tableId?: number; items: KotLine[]; customerName?: string }) {
+  need(ctx, 'kiosk.order');
+  const k = { ...ctx, perms: new Set([...ctx.perms, 'order.create', 'order.kot'] as Permission[]) };
+  // Checked before the order is opened, so a sold-out dish never leaves an empty order on a table.
+  for (const l of input.items) {
+    const m = await ctx.t.must('menu_items', l.menuItemId, 'Menu item');
+    if (!m.active || !m.available) throw conflict(`Sorry, ${m.name} just sold out`);
+  }
+  const order = await createOrder(k, { type: input.type, tableId: input.tableId, customerName: input.customerName, notes: 'Touch screen order' });
+  try {
+    const o = await addKot(k, order.id, input.items, 'kiosk');
+    const kotId = o.kots[o.kots.length - 1].id;
+    const s = await settingsOf(ctx.t);
+    return {
+      orderId: o.id, token: o.order_no as number, where: o.where, total: o.totals.grandTotal, items: o.totals.totalQty,
+      kot: await kotTicket(ctx.t, kotId, o.id), autoPrinted: hasPrinter(s.kotPrinter) && s.businessMode !== 'counter',
+    };
+  } catch (e) {
+    await cancelOrder(k, order.id, '').catch(() => {});
+    throw e;
+  }
+}
+
+/** Orders waiting to be paid at the counter that have no table: parcels and touch-screen orders. */
+export async function waitingOrders(t: Tenant) {
+  return (await liveOrders(t)).filter((o) => !o.table_id && liveItemsOf(o).length).map((o) => ({
+    id: o.id, order_no: o.order_no, where: orderWhere(o), customer_name: o.customer_name, opened_at: o.opened_at, status: o.status,
+    kiosk: (o.kots as Row[]).some((k) => k.source === 'kiosk'),
+    items: liveItemsOf(o).map((i) => ({ name: i.name, qty: i.qty })), amount: liveItemsOf(o).reduce((s, i) => s + i.price * i.qty, 0),
+  }));
+}
+
+/** Counter: bill a waiting order and take the money in one tap. */
+export async function billWaiting(ctx: Ctx, orderId: number, method: PaymentInput['method'] | null) {
+  if (method) need(ctx, 'bill.pay');
+  const o = await generateBill(ctx, orderId, null, true);
+  return method ? payBill(ctx, o.bill!.id, [{ method, amount: o.bill!.grand_total }]) : o;
 }
 
 export async function reopenOrder(ctx: Ctx, orderId: number) {

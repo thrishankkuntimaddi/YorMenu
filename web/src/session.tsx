@@ -3,12 +3,15 @@ import { api, tokens, setUnauthorizedHandler, getCore, ApiError } from './api';
 import { startLive, disconnectSocket } from './live';
 import { authReady } from './firebase';
 import { clearCatalog } from './catalog';
+import { showToast } from './ui';
 import type { Me } from './types';
 
 type Session = {
   me: Me | null;
   loading: boolean;
-  login: (restaurantCode: string, username: string, password: string) => Promise<void>;
+  login: (restaurantCode: string, username: string, password: string, replaceDevice?: string) => Promise<void>;
+  /** The core has just signed someone in by itself (a new shop signing up): show their screens. */
+  enter: (restaurantCode: string) => Promise<void>;
   logout: () => void;
   refresh: () => Promise<void>;
   can: (perm: string) => boolean;
@@ -67,25 +70,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     tokens.setStaff(null);
-    getCore().sessions.clear();
     setMe(null);
-    void disconnectSocket();
-    void api.post('/auth/logout').catch(() => {});
+    disconnectSocket();
+    void getCore().dispatch('POST', '/auth/logout').catch(() => {});
   }, [setMe]);
 
-  useEffect(() => { setUnauthorizedHandler(logout); refresh(); }, [refresh, logout]);
+  useEffect(() => {
+    setUnauthorizedHandler(logout);
+    getCore().sessions.onRevoked = () => { showToast('This device was logged out from another device. Log in again to use it here.', 'err'); logout(); };
+    refresh();
+  }, [refresh, logout]);
 
-  const login = async (restaurantCode: string, username: string, password: string) => {
-    clearCatalog();
-    saveMe(null);
-    await api.post('/auth/login', { restaurantCode, username, password });
+  const enter = async (restaurantCode: string) => {
     tokens.setStaff('staff');
     try { localStorage.setItem('yormenu.lastCode', restaurantCode); } catch { /* ignore */ }
     await refresh();
   };
 
+  const login = async (restaurantCode: string, username: string, password: string, replaceDevice?: string) => {
+    clearCatalog();
+    saveMe(null);
+    await api.post('/auth/login', { restaurantCode, username, password, replaceDevice });
+    await enter(restaurantCode);
+  };
+
   const can = (perm: string) => !!me?.permissions.includes(perm);
-  return <Ctx.Provider value={{ me, loading, login, logout, refresh, can }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ me, loading, login, enter, logout, refresh, can }}>{children}</Ctx.Provider>;
 }
 
 export const useSession = () => useContext(Ctx);

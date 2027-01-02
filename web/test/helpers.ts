@@ -9,7 +9,7 @@ import { seedRestaurant } from '../src/core/demo';
  * Every "device" (a waiter's phone, the owner's PC, a guest) is its own Firebase app,
  * signed in separately, talking to the emulators with the real security rules.
  */
-const PROJECT = process.env.GCLOUD_PROJECT ?? 'demo-yormenu';
+export const PROJECT = process.env.GCLOUD_PROJECT ?? 'demo-yormenu';
 const [FS_HOST, FS_PORT] = (process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080').split(':');
 const AUTH_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '127.0.0.1:9099';
 const apps: { app: FirebaseApp; db: ReturnType<typeof initializeFirestore>; core: Core }[] = [];

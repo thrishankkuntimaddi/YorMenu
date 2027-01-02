@@ -53,6 +53,8 @@ export async function seedRestaurant(platform: Deps, signInOwner: (code: string,
   const { id: rid } = await createRestaurant(platform, {
     code, name, address: opts.address, phone: opts.phone,
     owner: { username: first[0], name: first[1], password: first[3] },
+    // Many people try the demo with the same few logins.
+    deviceLimit: 10,
   });
   const users: Record<string, number> = {};
   for (const [username, display, role, password] of rest) {

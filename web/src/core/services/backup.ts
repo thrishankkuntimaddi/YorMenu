@@ -31,6 +31,7 @@ const PARTS: Part[] = [
   { coll: 'tables', sheet: 'Tables' },
   { coll: 'menu_categories', sheet: 'Menu categories' },
   { coll: 'menu_items', sheet: 'Menu items' },
+  { coll: 'menu_images', sheet: 'Menu photos' },
   { coll: 'orders', sheet: 'Orders', dated: 'business_date' },
   { coll: 'bills', sheet: 'Bills', dated: 'business_date' },
   { coll: 'cleaning_tasks', sheet: 'Cleaning', dated: 'created_at' },
@@ -358,10 +359,15 @@ export async function restoreBackup(t: Tenant, p: ParsedBackup, mode: RestoreMod
     }
     result.push({ name: sm.sheet, added, replaced, skipped: rows.length - added - replaced });
   }
-  for (let i = 0; i < writes.length; i += 400) {
-    const batch = writeBatch(t.db);
-    for (const w of writes.slice(i, i + 400)) batch.set(doc(t.db, `${t.path(w.coll)}/${w.row.id}`), w.row);
-    await batch.commit();
+  // Photos are large and Firestore takes about 10 MB at a time, so they go in smaller groups.
+  const photos = writes.filter((w) => w.coll === 'menu_images'), rest = writes.filter((w) => w.coll !== 'menu_images');
+  for (const [list, size] of [[rest, 400], [photos, 50]] as const) {
+    for (let i = 0; i < list.length; i += size) {
+      const batch = writeBatch(t.db);
+      // A backup from before photos existed must not unlink a photo added since.
+      for (const w of list.slice(i, i + size)) batch.set(doc(t.db, `${t.path(w.coll)}/${w.row.id}`), w.row, { merge: w.coll === 'menu_items' && !('image_v' in w.row) });
+      await batch.commit();
+    }
   }
   // New bills must not reuse a restored bill number.
   const maxBill = Math.max(0, ...(p.data.get('bills') ?? []).map((b) => Number(b.bill_no) || 0));

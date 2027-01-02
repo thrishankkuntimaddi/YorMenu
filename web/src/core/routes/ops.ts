@@ -1,3 +1,4 @@
+import { billCode, parseBillQuery } from '../billId.js';
 import { hasPrinter } from '../printers.js';
 import { Router, type Req as Request, type Res as Response } from '../http.js';
 import { z } from 'zod';
@@ -13,6 +14,11 @@ import { billEscPos, kotEscPos } from '../printing.js';
 import { listGuestRequests, handleGuestRequest, removeGuestPhones } from '../services/guest.js';
 import { salesSummary, itemSales, staffPerformance, cancelledItems, toCsv } from '../services/reports.js';
 import { businessDate } from '../settings.js';
+
+/** At most this many bills in one list. */
+const MAX_BILLS = 500;
+const billNumber = z.string().regex(/^\d{1,9}$/, 'Enter a bill number').transform(Number);
+const rupeeText = z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, 'Enter an amount in rupees').transform((v) => Math.round(Number(v) * 100));
 
 export function opsRoutes({ rt }: AppDeps) {
   const r = new Router();
@@ -204,24 +210,44 @@ export function opsRoutes({ rt }: AppDeps) {
   // ---- Bills ----
   r.get('/bills', requirePerm('bill.view'), async (req, res) => {
     const t = req.staff!.tenant;
-    const q = parse(z.object({ from: dateStr.optional(), to: dateStr.optional(), q: z.string().max(40).optional(), status: z.enum(['unpaid', 'paid', 'void']).optional() }), req.query);
-    const today = businessDate((await orders.settingsOf(t)).timezone);
+    const q = parse(z.object({
+      from: dateStr.optional(), to: dateStr.optional(), q: z.string().trim().max(60).optional(),
+      status: z.enum(['unpaid', 'paid', 'void']).optional(), method: z.enum(['cash', 'card', 'upi', 'other']).optional(),
+      noFrom: billNumber.optional(), noTo: billNumber.optional(), min: rupeeText.optional(), max: rupeeText.optional(),
+    }), req.query);
+    const s = await orders.settingsOf(t);
+    const today = businessDate(s.timezone);
     const showPhone = has(req, 'customer.viewPhone');
-    const num = q.q?.replace(/\D/g, '');
+    const dated = q.from || q.to;
+    const inDates = () => t.list('bills', ['business_date', '>=', q.from ?? '2000-01-01'], ['business_date', '<=', q.to ?? today]);
     let rows: Row[];
-    if (q.q && num) {
-      rows = [
-        ...(await t.list('bills', ['bill_no', '==', Number(num)])),
-        ...(showPhone && num.length >= 4 ? (await t.list('bills', ['business_date', '>=', isoDaysAgo(today, 90)])).filter((b) => (b.customer_phone ?? '').includes(num)) : []),
-      ];
-      rows = [...new Map(rows.map((b) => [b.id, b])).values()];
+    if (q.noFrom !== undefined || q.noTo !== undefined) {
+      // From bill number … to bill number.
+      const lo = q.noFrom ?? q.noTo!, hi = q.noTo ?? q.noFrom!;
+      if (hi < lo) throw badRequest('The "to" bill number is smaller than the "from" bill number');
+      rows = await t.list('bills', ['bill_no', '>=', lo], ['bill_no', '<=', Math.min(hi, lo + MAX_BILLS)]);
+      if (dated) rows = rows.filter((b) => b.business_date >= (q.from ?? '') && b.business_date <= (q.to ?? today));
+    } else if (q.q) {
+      const exact = parseBillQuery(q.q, s.billPrefix);
+      const term = q.q.toLowerCase();
+      const digits = q.q.replace(/\D/g, '');
+      const hits = exact.billNo === undefined ? [] : (await t.list('bills', ['bill_no', '==', exact.billNo])).filter((b) => !exact.date || b.business_date === exact.date);
+      // A full Bill ID names one bill. Anything else may also be a phone, a name or a table, looked for in the last 90 days (or the dates asked for).
+      const wide = exact.date ? [] : (await (dated ? inDates() : t.list('bills', ['business_date', '>=', isoDaysAgo(today, 90)]))).filter((b) =>
+        (showPhone && digits.length >= 4 && (b.customer_phone ?? '').includes(digits))
+        || (!/^\d+$/.test(term) && ((b.customer_name ?? '').toLowerCase().includes(term) || (b.table_label ?? '').toLowerCase() === term)));
+      rows = [...new Map([...hits, ...wide].map((b) => [b.id, b])).values()];
     } else {
       rows = await t.list('bills', ['business_date', '>=', q.from ?? today], ['business_date', '<=', q.to ?? today]);
     }
     if (q.status) rows = rows.filter((b) => b.status === q.status);
-    res.json(await Promise.all(rows.sort(by((b: Row) => -b.bill_no)).slice(0, 500).map(async (b) => ({
-      id: b.id, bill_no: b.bill_no, business_date: b.business_date, grand_total: b.grand_total, status: b.status, created_at: b.created_at,
-      paid_at: b.paid_at, order_id: b.order_id, order_type: b.order_type, customer_name: b.customer_name,
+    if (q.method) rows = rows.filter((b) => (b.payments as Row[]).some((p) => p.method === q.method));
+    if (q.min !== undefined) rows = rows.filter((b) => b.grand_total >= q.min!);
+    if (q.max !== undefined) rows = rows.filter((b) => b.grand_total <= q.max!);
+    res.json(await Promise.all(rows.sort(by((b: Row) => -b.bill_no)).slice(0, MAX_BILLS).map(async (b) => ({
+      id: b.id, bill_no: b.bill_no, bill_code: billCode(b as { business_date: string; bill_no: number }), bill_label: `${s.billPrefix}${b.bill_no}`,
+      business_date: b.business_date, grand_total: b.grand_total, status: b.status, created_at: b.created_at,
+      paid_at: b.paid_at, order_id: b.order_id, order_type: b.order_type, customer_name: b.customer_name, total_qty: b.total_qty,
       customer_phone: showPhone ? b.customer_phone : orders.maskPhone(b.customer_phone), table_label: b.table_label,
       cashier_name: await t.userName(b.cashier_id),
       methods: [...new Set((b.payments as Row[]).map((p) => p.method))].join(',') || null,
@@ -237,6 +263,29 @@ export function opsRoutes({ rt }: AppDeps) {
       discount: z.object({ type: z.enum(['amount', 'percent']), value: z.number().min(0) }).nullable().optional(),
     }), req.body);
     res.status(201).json(await orders.quickBill(ctx(req), b));
+  });
+
+  /** Parcels and touch-screen orders waiting to be paid at the counter. */
+  r.get('/waiting-orders', requirePerm('bill.generate'), async (req, res) => { res.json(await orders.waitingOrders(req.staff!.tenant)); });
+  r.post('/waiting-orders/:id/bill', requirePerm('bill.generate'), async (req, res) => {
+    const b = parse(z.object({ method: z.enum(['cash', 'card', 'upi', 'other']).nullable().default('cash') }), req.body);
+    res.status(201).json(await orders.billWaiting(ctx(req), pid(req), b.method));
+  });
+
+  // ---- Customer touch screen ----
+  r.get('/kiosk/tables', requirePerm('kiosk.order'), async (req, res) => {
+    const t = req.staff!.tenant;
+    const [tables, sections] = await Promise.all([t.list('tables', ['active', '==', 1]), t.list('sections')]);
+    const sec = new Map(sections.map((x) => [x.id, x]));
+    res.json(tables.filter((x) => !x.live_order_id && !x.needs_cleaning).sort(by((x: Row) => sec.get(x.section_id)?.sort ?? 0, 'sort', 'id'))
+      .map((x) => ({ id: x.id, label: x.label, seats: x.seats, section: sec.get(x.section_id)?.name ?? '' })));
+  });
+  r.post('/kiosk/orders', requirePerm('kiosk.order'), async (req, res) => {
+    const b = parse(z.object({
+      type: z.enum(['dine_in', 'takeaway']), tableId: id.optional(), customerName: z.string().trim().max(60).optional(),
+      items: z.array(z.object({ menuItemId: id, qty: z.number().int().min(1).max(50), note: z.string().max(120).optional() })).min(1, 'Add at least one item').max(50),
+    }), req.body);
+    res.status(201).json(await orders.kioskOrder(ctx(req), b));
   });
 
   r.post('/bills/:id/pay', async (req, res) => {
@@ -352,6 +401,7 @@ export function opsRoutes({ rt }: AppDeps) {
       bill_no: b.bill_no, business_date: b.business_date, order_type: b.order_type, table_label: b.table_label, subtotal: b.subtotal / 100,
       discount: b.discount / 100, tax: b.tax_total / 100, grand_total: b.grand_total / 100, status: b.status,
       payments: (b.payments as Row[]).map((p) => `${p.method}:${p.amount / 100}`).join(',') || null,
+      id: b.id, bill_id: billCode(b as { business_date: string; bill_no: number }),
     })));
   });
 

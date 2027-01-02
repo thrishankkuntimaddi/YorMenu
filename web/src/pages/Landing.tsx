@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { planSaving, type Plan } from '../core/subscription';
 import { Icon } from '../icons';
+import { PLAN_KIND } from '../plans';
 import { Scene, type SceneKind } from '../scenes';
 
 type Support = { supportName: string; supportPhone: string; supportWhatsapp: string; supportEmail: string; supportHours: string };
@@ -88,8 +90,10 @@ function Slips() {
 /** Public front page: what YorMenu is, how to get it, who to call. */
 export default function Landing() {
   const [support, setSupport] = useState<Support | null>(null);
+  const [plans, setPlans] = useState<{ trialDays: number; plans: Plan[] } | null>(null);
   useEffect(() => {
     document.title = 'YorMenu · Restaurant POS';
+    api.get<{ trialDays: number; plans: Plan[] }>('/public/billing').then(setPlans).catch(() => {});
     api.get<Support>('/public/support').then(setSupport).catch(() => {});
     import('../firebase').then((m) => m.startSiteAnalytics()).catch(() => {});
   }, []);
@@ -155,11 +159,33 @@ export default function Landing() {
         </div>
       </section>
 
+      {plans && (
+        <section className="site-wrap site-section" id="plans">
+          <h2 className="site-h2">Plans</h2>
+          <p className="site-plans-lede">Every plan starts with {plans.trialDays} free days. Nothing to pay when you sign up.</p>
+          <div className="site-plans">
+            {(['counter', 'restaurant'] as const).map((k) => {
+              const list = plans.plans.filter((p) => p.for === k || p.for === 'all').sort((a, b) => a.days - b.days);
+              if (!list.length) return null;
+              return (
+                <div key={k} className="site-plan">
+                  <h3>{PLAN_KIND[k].title}</h3>
+                  <p>{PLAN_KIND[k].text}</p>
+                  {list.map((p) => <div key={p.id} className="site-plan-price"><b>₹{p.price.toLocaleString('en-IN')}</b><span>{p.days < 60 ? 'a month' : p.days < 360 ? `for ${p.days} days` : 'a year'}</span>{planSaving(p, list) > 0 && <em>save ₹{planSaving(p, list).toLocaleString('en-IN')}</em>}</div>)}
+                  <ul>{PLAN_KIND[k].has.map((h) => <li key={h}>{h}</li>)}</ul>
+                  <Link className="btn primary lg" to="/register">Start free trial</Link>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section className="site-wrap site-section site-split" id="apps">
         <div>
           <h2 className="site-h2">Opening day</h2>
           <ol className="open-steps">
-            <li><span><b>Call us.</b> We set up your restaurant, menu and tables, and give the owner a login.</span></li>
+            <li><span><b>Start your free trial.</b> Your shop opens at once. Pick a ready-made menu or paste your own, and lay out your tables. Or call us and we set it up with you.</span></li>
             <li><span><b>Install the app</b> on the counter PC and staff phones, or just use this website.</span></li>
             <li><span><b>Connect the printers</b> for KOT and bills. Start taking orders.</span></li>
           </ol>

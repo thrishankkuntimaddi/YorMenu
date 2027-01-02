@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { signOut } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where, type Unsubscribe } from 'firebase/firestore';
 import { fbAuth, fbDb } from './firebase';
 
@@ -106,10 +105,10 @@ export function stopLive() {
   setOnline(false);
 }
 
-export async function disconnectSocket() {
+/** Stop listening. Signing out itself is done by the core, which first frees this device's place in the login's limit. */
+export function disconnectSocket() {
   stopLive();
   connectedOnce = false;
-  try { await signOut(fbAuth()); } catch { /* ignore */ }
 }
 
 window.addEventListener('online', () => current && dispatch('reconnect'));

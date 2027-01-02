@@ -1,10 +1,11 @@
-export type Role = 'owner' | 'trustee' | 'manager' | 'cashier' | 'server' | 'chef' | 'cleaner';
+export type Role = 'owner' | 'trustee' | 'manager' | 'cashier' | 'server' | 'chef' | 'cleaner' | 'kiosk';
 
 export type Settings = {
   hasKotPrinter?: boolean; hasBillPrinter?: boolean;
   currency: string; timezone: string; countryCode: string;
   taxMode: 'exclusive' | 'inclusive' | 'none'; taxes: { name: string; rate: number }[];
   businessMode?: 'restaurant' | 'counter';
+  orderStyle?: OrderStyle; printBillId?: boolean;
   gstType: 'regular5' | 'regular18' | 'composition' | 'unregistered' | 'custom';
   serviceChargePct: number; roundOff: boolean; billPrefix: string; billFooter: string;
   autoCleaning: boolean; qrOrdering: boolean; serversSeeAllTables: boolean;
@@ -33,7 +34,10 @@ export type Category = { id: number; name: string; sort: number; active: number 
 export type MenuItem = {
   id: number; category_id: number; name: string; code: string; description: string; price: number;
   is_veg: number; available: number; is_special: number; send_to_kitchen: number; sort: number;
+  /** Set when the item has a photo; changes when the photo does. */
+  image_v?: number | null;
 };
+export type OrderStyle = 'list' | 'pictures' | 'codes';
 export type Catalog = { sections: Section[]; tables: TableRow[]; categories: Category[]; items: MenuItem[]; servers: { id: number; name: string }[] };
 
 export type ItemStatus = 'queued' | 'cooking' | 'ready' | 'served' | 'cancelled';
@@ -43,7 +47,7 @@ export type OrderItem = {
 };
 export type BillLine = { name: string; price: number; qty: number; amount: number };
 export type Bill = {
-  id: number; bill_no: number; bill_label: string; status: 'unpaid' | 'paid' | 'void'; subtotal: number; discount: number;
+  id: number; bill_no: number; bill_label: string; bill_code: string; status: 'unpaid' | 'paid' | 'void'; subtotal: number; discount: number;
   service_charge: number; tax_total: number; round_off: number; grand_total: number; total_qty: number; created_at: string;
   paid_at: string | null; cashier_name: string;
   breakdown: { lines: BillLine[]; taxes: { name: string; rate: number; amount: number }[]; discountInput: { type: 'amount' | 'percent'; value: number } | null };
@@ -84,5 +88,7 @@ export type BillTicket = {
   serviceCharge: number; taxes: { name: string; rate: number; amount: number }[]; roundOff: number; grandTotal: number; footer: string;
   /** "TAX INVOICE" / "BILL OF SUPPLY" and the GST note printed under the total. */
   docTitle?: string; taxNote?: string;
+  /** Searchable ID of this one bill, e.g. 270102-152. */
+  billId?: string; printBillId?: boolean;
 };
 export type KotTicket = { orderId: number; restaurant: string; kotNo: number; where: string; createdAt: string; by: string; items: { name: string; qty: number; note: string }[] };

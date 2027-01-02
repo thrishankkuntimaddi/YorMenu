@@ -5,6 +5,7 @@ import { Loading, Modal, useAction, useLoad } from '../ui';
 import { rupees, todayISO, isoDaysAgo, ROLE_LABEL, ORDER_TYPE_LABEL, dateTimeOf } from '../format';
 import { Icon } from '../icons';
 import { useT } from '../i18n';
+import { BillDetail } from './Bills';
 
 type Period = 'day' | 'week' | 'month' | 'custom';
 const PERIODS: { key: Period; label: string; range: () => [string, string] }[] = [
@@ -13,7 +14,7 @@ const PERIODS: { key: Period; label: string; range: () => [string, string] }[] =
   { key: 'month', label: 'Month', range: () => [todayISO().slice(0, 8) + '01', todayISO()] },
 ];
 
-type Tab = 'sales' | 'items' | 'staff' | 'cancelled';
+type Tab = 'sales' | 'bills' | 'items' | 'staff' | 'cancelled';
 
 export default function Reports() {
   const { can } = useSession();
@@ -36,7 +37,7 @@ export default function Reports() {
     if (preset) setRange(preset.range());
   };
   const tabs: [Tab, string][] = [
-    ['sales', 'Sales'], ['items', 'Items sold'], ['staff', 'Staff performance'], ['cancelled', 'Cancellations'],
+    ['sales', 'Sales'], ['bills', 'Bill by bill'], ['items', 'Items sold'], ['staff', 'Staff performance'], ['cancelled', 'Cancellations'],
   ];
   return (
     <div className="page">
@@ -77,6 +78,7 @@ export default function Reports() {
         {tabs.map(([k, label]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{label}</button>)}
       </div>
       {tab === 'sales' && <Sales qs={qs} />}
+      {tab === 'bills' && <BillWise qs={qs} />}
       {tab === 'items' && <Items qs={qs} />}
       {tab === 'staff' && <Staff qs={qs} />}
       {tab === 'cancelled' && <Cancelled qs={qs} />}
@@ -139,6 +141,48 @@ function Sales({ qs }: { qs: string }) {
           ))}</div>
         </div>
       )}
+    </div>
+  );
+}
+
+type BillLine = { id: number; bill_id: string; bill_no: number; business_date: string; order_type: string; table_label: string | null; grand_total: number; status: string; payments: string | null };
+/** Every bill of the period under its day, with the day's total. Tap one to see, print or send it. */
+function BillWise({ qs }: { qs: string }) {
+  const { can } = useSession();
+  const { data, error, reload } = useLoad(() => api.get<BillLine[]>(`/reports/bills?${qs}`), [qs]);
+  const [open, setOpen] = useState<Parameters<typeof BillDetail>[0]['bill'] | null>(null);
+  const { run } = useAction();
+  if (!data) return <Loading error={error} />;
+  if (!data.length) return <div className="card empty">No bills in this period.</div>;
+  const show = (b: BillLine) => run(async () => {
+    const rows = await api.get<Parameters<typeof BillDetail>[0]['bill'][]>(`/bills?q=${b.bill_id}`);
+    setOpen(rows.find((r) => r.id === b.id) ?? null);
+  });
+  const days = [...new Set(data.map((b) => b.business_date))].sort().reverse();
+  return (
+    <div className="stack lg">
+      {days.map((d) => {
+        const bills = data.filter((b) => b.business_date === d);
+        const good = bills.filter((b) => b.status === 'paid');
+        return (
+          <div key={d} className="card table-wrap">
+            <div className="row between" style={{ padding: '14px 14px 6px' }}><h2>{d}</h2><span>{good.length} paid · <b>{rupees(Math.round(good.reduce((n, b) => n + b.grand_total, 0) * 100))}</b></span></div>
+            <table className="list phone-rows">
+              <thead><tr><th>Bill no. / ID</th><th>Where</th><th>Payment</th><th>Status</th><th className="r">Amount</th></tr></thead>
+              <tbody>{bills.map((b) => (
+                <tr key={b.id} className={can('bill.view') ? 'click' : ''} onClick={() => can('bill.view') && show(b)}>
+                  <td><b>{b.bill_no}</b><div className="small faint">{b.bill_id}</div></td>
+                  <td>{b.order_type === 'dine_in' ? b.table_label : ORDER_TYPE_LABEL[b.order_type]}</td>
+                  <td className="small">{b.payments?.split(',').map((p) => p.split(':')[0].toUpperCase()).join(', ') ?? '—'}</td>
+                  <td><span className={`pill ${b.status}`}>{b.status}</span></td>
+                  <td className="r"><b>{rupees(Math.round(b.grand_total * 100))}</b></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        );
+      })}
+      {open && <BillDetail bill={open} onClose={() => setOpen(null)} onChanged={reload} />}
     </div>
   );
 }

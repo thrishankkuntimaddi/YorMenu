@@ -1,13 +1,15 @@
 import { z } from 'zod';
-import { doc, setDoc, deleteDoc, writeBatch, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
+import { doc, setDoc, deleteDoc, writeBatch, query, where, orderBy, limit, getDocs, type WriteBatch } from 'firebase/firestore';
 import { Router } from '../http.js';
 import type { AppDeps } from '../index.js';
-import { Row, by, nowStr, one } from '../db.js';
+import { Row, by, newId, nowStr, one } from '../db.js';
 import { badRequest, conflict, forbidden } from '../errors.js';
 import { requirePerm, createLogin, staffEmail, loginKey } from '../session.js';
 import { publishProfile } from '../services/guest.js';
 import { ROLES, Role, canManageRole } from '../permissions.js';
-import { parse, id, paise } from '../validate.js';
+import { newPassword, parse, id, paise } from '../validate.js';
+import { billingSettings, subscriptionState } from '../subscription.js';
+import { MAX_DEVICE_LIMIT, deviceLimit, deviceList, logoutDevice, sessionFields } from '../devices.js';
 import { parseSettings, settingsSchema } from '../settings.js';
 import { hasPrinter, normaliseMac, printerProblem } from '../printers.js';
 import { Tenant } from '../tenant.js';
@@ -17,12 +19,14 @@ export const newQrToken = () => {
   return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 const bool = z.boolean();
+/** Characters of a photo as stored (about 85 KB). The app shrinks photos to less than this; the security rules check it too. */
+const IMAGE_MAX = 119_000;
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** Indian GSTIN: state code, PAN, entity number, Z, check character. */
 const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 
-export function adminRoutes({ db, rt, app }: AppDeps) {
+export function adminRoutes({ db, rt, app, sessions }: AppDeps) {
   const r = new Router();
   const ping = (rid: number, what: string) => { rt.emit(rid, `${what}:changed`); rt.emit(rid, 'floor:changed'); };
   const qrLink = (t: Tenant, token: string, tableId: number, label: string) => setDoc(doc(db, `qr_tokens/${token}`), { rid: t.rid, table_id: tableId, label });
@@ -174,6 +178,104 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
     res.json({ ok: true });
   });
 
+  /**
+   * Food photos live next to the menu, not in it: every device keeps the whole menu in memory, but
+   * fetches a photo only when it shows it (and then keeps it; `image_v` changes with the photo).
+   */
+  r.put('/menu/items/:id/image', requirePerm('menu.edit'), async (req, res) => {
+    const t = req.staff!.tenant;
+    const m = await t.must('menu_items', parse(id, req.params.id), 'Menu item');
+    const b = parse(z.object({ data: z.string().max(IMAGE_MAX, 'That photo is too big').regex(/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/, 'Choose a photo (JPG or PNG)') }), req.body);
+    const v = Date.now();
+    await setDoc(t.ref('menu_images', m.id), { id: m.id, restaurant_id: t.rid, v, data: b.data });
+    await t.update('menu_items', m.id, { image_v: v });
+    ping(t.rid, 'catalog');
+    res.json({ v });
+  });
+  r.delete('/menu/items/:id/image', requirePerm('menu.edit'), async (req, res) => {
+    const t = req.staff!.tenant;
+    const m = await t.must('menu_items', parse(id, req.params.id), 'Menu item');
+    await t.update('menu_items', m.id, { image_v: null });
+    await t.remove('menu_images', m.id);
+    ping(t.rid, 'catalog');
+    res.json({ ok: true });
+  });
+
+  /** Number the items 1, 2, 3… in menu order, for billing with item codes. Codes already set are kept unless `all`. */
+  r.post('/menu/auto-codes', requirePerm('menu.edit'), async (req, res) => {
+    const t = req.staff!.tenant;
+    // Only fills in what is missing: a code someone already uses is never changed.
+    const order = new Map((await t.list('menu_categories')).filter((c) => c.active).sort(by('sort', 'id')).map((c, i) => [c.id, i]));
+    const items = (await t.list('menu_items', ['active', '==', 1])).sort(by((m: Row) => order.get(m.category_id) ?? 999, 'sort', 'id'));
+    const used = new Set(items.map((m) => String(m.code ?? '').toLowerCase()).filter(Boolean));
+    const todo = items.filter((m) => !m.code);
+    let n = 0;
+    for (let i = 0; i < todo.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const m of todo.slice(i, i + 400)) { do n++; while (used.has(String(n))); batch.update(t.ref('menu_items', m.id), { code: String(n) }); }
+      await batch.commit();
+    }
+    await t.audit(req.staff!.userId, 'menu.codes', '', null, { items: todo.length });
+    ping(t.rid, 'catalog');
+    res.json({ updated: todo.length });
+  });
+
+  /** Smart Setup: many categories and items at once. Items that are already there (same name) are never doubled. */
+  r.post('/menu/import', requirePerm('menu.edit'), async (req, res) => {
+    const t = req.staff!.tenant;
+    const b = parse(z.object({
+      updatePrices: bool.default(false),
+      categories: z.array(z.object({
+        name: z.string().trim().min(1).max(40),
+        items: z.array(z.object({
+          name: z.string().trim().min(1).max(80), price: paise, isVeg: bool.default(true), code: z.string().trim().max(20).default(''),
+          description: z.string().max(300).default(''), sendToKitchen: bool.default(true),
+        })).max(400),
+      })).min(1).max(60),
+    }), req.body);
+    const [cats, items] = await Promise.all([t.list('menu_categories'), t.list('menu_items', ['active', '==', 1])]);
+    const key = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+    const catId = new Map(cats.filter((c) => c.active).map((c) => [key(c.name), c.id as number]));
+    const byName = new Map(items.map((m) => [key(m.name), m]));
+    let catSort = Math.max(-1, ...cats.map((c) => c.sort ?? 0)), itemSort = Math.max(-1, ...items.map((m) => m.sort ?? 0));
+    const writes: ((w: WriteBatch) => void)[] = [];
+    const out = { categories: 0, added: 0, updated: 0, skipped: 0 };
+    for (const c of b.categories) {
+      if (!c.items.length) continue;
+      let cid = catId.get(key(c.name));
+      if (!cid) {
+        cid = newId();
+        const row = { id: cid, restaurant_id: t.rid, name: c.name, sort: ++catSort, active: 1 };
+        catId.set(key(c.name), cid);
+        writes.push((w) => w.set(t.ref('menu_categories', row.id), row));
+        out.categories++;
+      }
+      for (const i of c.items) {
+        const have = byName.get(key(i.name));
+        if (have) {
+          if (b.updatePrices && have.price !== i.price && have.id) { writes.push((w) => w.update(t.ref('menu_items', have.id), { price: i.price })); out.updated++; } else out.skipped++;
+          continue;
+        }
+        const row = {
+          id: newId(), restaurant_id: t.rid, category_id: cid, name: i.name, code: i.code, description: i.description, price: i.price, is_veg: +i.isVeg,
+          available: 1, is_special: 0, send_to_kitchen: +i.sendToKitchen, active: 1, sort: ++itemSort,
+        };
+        byName.set(key(i.name), row);
+        writes.push((w) => w.set(t.ref('menu_items', row.id), row));
+        out.added++;
+      }
+    }
+    // Firestore takes at most 500 writes at a time. Running it again after a failure adds only what is missing.
+    for (let i = 0; i < writes.length; i += 400) {
+      const w = writeBatch(db);
+      writes.slice(i, i + 400).forEach((f) => f(w));
+      await w.commit();
+    }
+    await t.audit(req.staff!.userId, 'menu.import', '', null, out);
+    ping(t.rid, 'catalog');
+    res.status(201).json(out);
+  });
+
   // No defaults here: a partial update must only touch the fields it sends.
   const itemFields = z.object({
     categoryId: id, name: z.string().trim().min(1).max(80), code: z.string().trim().max(20),
@@ -218,14 +320,15 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
   r.delete('/menu/items/:id', requirePerm('menu.edit'), async (req, res) => {
     const t = req.staff!.tenant;
     const m = await t.must('menu_items', parse(id, req.params.id), 'Menu item');
-    await t.update('menu_items', m.id, { active: 0 });
+    await t.update('menu_items', m.id, { active: 0, image_v: null });
+    if (m.image_v) await t.remove('menu_images', m.id);
     await t.audit(req.staff!.userId, 'menu.remove', 'menu_item', m.id, { name: m.name });
     ping(t.rid, 'catalog');
     res.json({ ok: true });
   });
 
   // ---- Staff ----
-  const ROLE_ORDER = ['owner', 'trustee', 'manager', 'cashier', 'server', 'chef', 'cleaner'];
+  const ROLE_ORDER: string[] = [...ROLES];
   r.get('/staff', requirePerm('staff.view'), async (req, res) => {
     const users = await req.staff!.tenant.list('users');
     res.json(users.sort(by((u: Row) => -u.active, (u: Row) => ROLE_ORDER.indexOf(u.role), 'name'))
@@ -236,7 +339,7 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
     const t = s.tenant;
     const b = parse(z.object({
       name: z.string().trim().min(1).max(60), username: z.string().trim().regex(/^[A-Za-z0-9._-]{3,40}$/, '3-40 letters, numbers, dots or dashes'),
-      role: z.enum(ROLES), password: z.string().min(6, 'Use at least 6 characters'), phone: z.string().max(20).default(''), email: z.string().max(120).default(''),
+      role: z.enum(ROLES), password: newPassword, phone: z.string().max(20).default(''), email: z.string().max(120).default(''),
     }), req.body);
     if (!canManageRole(s.role, b.role)) throw forbidden(`You can't create a ${b.role}`);
     const id = await addStaff(app, db, t.rid, s.code, b);
@@ -249,7 +352,7 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
     const u = await t.must('users', parse(id, req.params.id), 'Staff member');
     const b = parse(z.object({
       name: z.string().trim().min(1).max(60).optional(), role: z.enum(ROLES).optional(), phone: z.string().max(20).optional(), email: z.string().max(120).optional(),
-      active: bool.optional(), password: z.string().min(6, 'Use at least 6 characters').optional(),
+      active: bool.optional(), password: newPassword.optional(),
     }), req.body);
     if (!canManageRole(s.role, u.role as Role) || (b.role && !canManageRole(s.role, b.role))) throw forbidden();
     if (u.id === s.userId && (b.active === false || (b.role && b.role !== u.role))) throw badRequest("You can't disable yourself or change your own role");
@@ -259,6 +362,38 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
     }
     await updateStaff(app, db, t.rid, s.code, u, b);
     await t.audit(s.userId, 'staff.update', 'user', u.id, { ...b, password: b.password ? '***' : undefined });
+    res.json({ ok: true });
+  });
+
+  /** Where a staff member is signed in. Whoever may edit them may also log those devices out. */
+  const managed = async (req: Parameters<Parameters<typeof r.get>[1]>[0]) => {
+    const u = await req.staff!.tenant.must('users', parse(id, req.params.id), 'Staff member');
+    if (!canManageRole(req.staff!.role, u.role as Role)) throw forbidden();
+    return u;
+  };
+  r.get('/staff/:id/devices', requirePerm('staff.edit'), async (req, res) => {
+    const u = await managed(req);
+    const m = await one(doc(db, `members/${u.auth_uid}`));
+    // No list yet: signed in before device limits existed.
+    res.json({ tracked: !!m?.session_times, devices: deviceList(m, sessions.deviceId) });
+  });
+  r.post('/staff/:id/devices/logout', requirePerm('staff.edit'), async (req, res) => {
+    const u = await managed(req);
+    const b = parse(z.object({ deviceId: z.string().max(40).optional() }), req.body);
+    if (u.id === req.staff!.userId) throw badRequest('Use My account for your own devices');
+    await logoutDevice(db, u.auth_uid, b.deviceId);
+    await req.staff!.tenant.audit(req.staff!.userId, 'device.logout', 'user', u.id, { all: !b.deviceId });
+    res.json({ ok: true });
+  });
+  r.get('/security', requirePerm('settings.edit'), async (req, res) => {
+    res.json({ deviceLimit: deviceLimit(await req.staff!.tenant.restaurant()), max: MAX_DEVICE_LIMIT, canEdit: req.staff!.role === 'owner' && !!req.staff!.userId });
+  });
+  r.put('/security', requirePerm('settings.edit'), async (req, res) => {
+    const s = req.staff!;
+    if (s.role !== 'owner' || !s.userId) throw forbidden('Only the owner can change how many devices a login may use');
+    const b = parse(z.object({ deviceLimit: z.number().int().min(1).max(MAX_DEVICE_LIMIT) }), req.body);
+    await s.tenant.updateRestaurant({ device_limit: b.deviceLimit });
+    await s.tenant.audit(s.userId, 'security.deviceLimit', 'restaurant', s.rid, { deviceLimit: b.deviceLimit });
     res.json({ ok: true });
   });
 
@@ -276,6 +411,12 @@ export function adminRoutes({ db, rt, app }: AppDeps) {
       settings: settingsSchema,
     }), req.body);
     if (['regular5', 'regular18', 'composition'].includes(b.settings.gstType) && !b.gstin) throw badRequest('Enter the GSTIN: it must be printed on GST bills');
+    // A running Stall plan covers billing without tables. Restaurants on any other plan, on trial or without one are not affected.
+    const now = await s.tenant.restaurant();
+    if (b.settings.businessMode === 'restaurant' && parseSettings(now.settings).businessMode === 'counter' && subscriptionState(now).status === 'active'
+      && (await billingSettings(db)).plans.find((p) => p.id === now.plan_id)?.for === 'counter') {
+      throw badRequest('Tables and the kitchen screen need the Restaurant plan. Choose it under Subscription; the days you already paid for are kept.');
+    }
     for (const k of ['kotPrinter', 'billPrinter'] as const) {
       const p = b.settings[k];
       if (!p) continue;
@@ -352,14 +493,21 @@ export async function addStaff(app: AppDeps['app'], db: AppDeps['db'], rid: numb
   const authUid = existing?.uid ?? await createLogin(app, email, b.password);
   const id = uidOverride ?? Date.now() * 1000 + Math.floor(Math.random() * 1000);
   const batch = writeBatch(db);
+  const rest = await one(doc(db, `restaurants/${rid}`));
+  writeStaff(batch, db, rid, code, b, { id, authUid, email, devices: rest && deviceLimit(rest) !== null ? sessionFields([]) : undefined });
+  await batch.commit();
+  return id;
+}
+
+/** A person's three records: the staff entry, what their login may do, and how their username finds it. */
+export function writeStaff(batch: WriteBatch, db: AppDeps['db'], rid: number, code: string, b: Omit<StaffInput, 'password'>,
+  { id, authUid, email, devices }: { id: number; authUid: string; email: string; devices?: ReturnType<typeof sessionFields> }) {
   batch.set(doc(db, `restaurants/${rid}/users/${id}`), {
     id, restaurant_id: rid, username: b.username, username_lc: b.username.toLowerCase(), name: b.name, role: b.role, phone: b.phone ?? '',
     email: b.email ?? '', active: 1, auth_uid: authUid, login_version: 1, lang: '', last_login_at: null, created_at: nowStr(),
   });
-  batch.set(doc(db, `members/${authUid}`), { rid, user_id: id, role: b.role, name: b.name, active: 1 });
+  batch.set(doc(db, `members/${authUid}`), { rid, user_id: id, role: b.role, name: b.name, active: 1, ...devices });
   batch.set(doc(db, `logins/${loginKey(code, b.username)}`), { email, rid, user_id: id });
-  await batch.commit();
-  return id;
 }
 
 /** Name/role/active changes, and owner password resets (a fresh login replaces the old one). */
@@ -378,7 +526,11 @@ export async function updateStaff(app: AppDeps['app'], db: AppDeps['db'], rid: n
     batch.update(doc(db, `members/${u.auth_uid}`), { active: 0 });
     batch.set(doc(db, `logins/${loginKey(code, u.username)}`), { email, rid, user_id: u.id });
   }
-  batch.set(doc(db, `members/${authUid}`), { rid, user_id: u.id, role, name, active });
+  const member = { rid, user_id: u.id, role, name, active };
+  // A new password means a new login, signed in nowhere yet. Otherwise keep the devices it is signed in on.
+  const listed = b.password ? !!(await one(doc(db, `members/${u.auth_uid}`)))?.session_times : false;
+  if (b.password) batch.set(doc(db, `members/${authUid}`), { ...member, ...(listed ? sessionFields([]) : {}) });
+  else batch.update(doc(db, `members/${authUid}`), member);
   batch.update(doc(db, `restaurants/${rid}/users/${u.id}`), {
     name, role, phone: b.phone ?? u.phone, email: b.email ?? u.email ?? '', active, auth_uid: authUid, login_version: version,
   });

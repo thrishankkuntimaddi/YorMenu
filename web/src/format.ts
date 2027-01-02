@@ -24,6 +24,6 @@ export const isoDaysAgo = (n: number) => {
 };
 
 export const ROLE_LABEL: Record<string, string> = {
-  owner: 'Owner', trustee: 'Trustee / Co-founder', manager: 'Manager', cashier: 'Billing counter', server: 'Server', chef: 'Kitchen', cleaner: 'Cleaning crew',
+  owner: 'Owner', trustee: 'Trustee / Co-founder', manager: 'Manager', cashier: 'Billing counter', server: 'Server', chef: 'Kitchen', cleaner: 'Cleaning crew', kiosk: 'Customer touch screen',
 };
 export const ORDER_TYPE_LABEL: Record<string, string> = { dine_in: 'Dine in', takeaway: 'Parcel', delivery: 'Delivery' };

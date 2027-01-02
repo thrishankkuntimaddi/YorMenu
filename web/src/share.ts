@@ -33,6 +33,7 @@ export async function billImage(b: BillTicket): Promise<Blob> {
   push({ rule: true });
   push({ l: `Bill No. ${b.billNo}`, r: b.where, bold: true });
   push({ l: b.date, r: b.cashier ? `Cashier: ${b.cashier}` : '' , size: 18 });
+  if (b.billId && b.printBillId) push({ l: `Bill ID: ${b.billId}`, size: 18 });
   if (b.customer) push({ l: `Name: ${b.customer}`, size: 18 });
   push({ rule: true });
   for (const x of b.lines) push({ l: `${x.qty} × ${x.name}`, r: rs(x.amount) });
@@ -133,4 +134,13 @@ export async function copyOrDownload(blob: Blob, name: string): Promise<'copied'
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     return 'downloaded';
   }
+}
+
+/** Keep a picture on this device: the share sheet in the Android app (Save / Drive / Files), a normal download elsewhere. */
+export async function savePicture(blob: Blob, name: string): Promise<void> {
+  if (inAndroidApp() && await sharePicture(blob, name, name)) return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

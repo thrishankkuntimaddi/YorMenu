@@ -1,5 +1,5 @@
 import { T } from '../i18n';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { billImage, copyOrDownload, inAndroidApp, sharePicture } from '../share';
@@ -11,6 +11,7 @@ import { Loading, Modal, PromptModal, showToast, useAction, useLoad, useTick, us
 import { elapsed, rupees, ORDER_TYPE_LABEL, toPaise } from '../format';
 import { printHtml, kotHtml, billHtml } from '../print';
 import { Icon } from '../icons';
+import { MenuPicker } from '../MenuPicker';
 import type { Order, OrderItem, MenuItem, KotTicket, BillTicket } from '../types';
 
 type CartLine = { qty: number; note: string };
@@ -75,25 +76,13 @@ export default function OrderScreen() {
   const { data: order, error, reload, setData } = useLoad(() => api.get<Order>(`/orders/${id}`), [id]);
   const { run, busy } = useAction();
   const [cart, setCartState] = useState<Cart>(() => loadCart(id));
-  const [cat, setCat] = useState<number | 'all' | 'special'>('all');
-  const [q, setQ] = useState('');
   const [tab, setTab] = useState<'menu' | 'order'>('menu');
   const [modal, setModal] = useState<null | 'bill' | 'pay' | 'whatsapp' | 'customer' | 'move' | 'cancel' | { cancelItem: OrderItem } | { note: number }>(null);
   useTick();
 
   useLive(['order:changed', 'reconnect'], (p) => { if (!p?.orderId || p.orderId === id) reload(); });
   useEffect(() => { setCartState(loadCart(id)); }, [id]);
-  const setCart = (c: Cart) => { setCartState(c); saveCart(id, c); };
-
-  const items = useMemo(() => {
-    if (!catalog) return [];
-    const term = q.trim().toLowerCase();
-    return catalog.items.filter((m) => {
-      if (term) return m.name.toLowerCase().includes(term) || m.code.toLowerCase() === term;
-      if (cat === 'special') return m.is_special;
-      return cat === 'all' || m.category_id === cat;
-    });
-  }, [catalog, cat, q]);
+  const setCart = (c: Cart | ((now: Cart) => Cart)) => setCartState((now) => { const next = typeof c === 'function' ? c(now) : c; saveCart(id, next); return next; });
 
   if (!order || !catalog) return <Loading error={error} />;
 
@@ -108,10 +97,13 @@ export default function OrderScreen() {
 
   const add = (m: MenuItem, delta = 1) => {
     if (!live) return toast(order.status === 'billed' ? 'Bill is printed. Reopen the table to add items.' : 'This order is closed', 'err');
-    const cur = cart[m.id]?.qty ?? 0;
-    const next = { ...cart };
-    if (cur + delta <= 0) delete next[m.id]; else next[m.id] = { qty: cur + delta, note: cart[m.id]?.note ?? '' };
-    setCart(next);
+    // From the newest cart, so two very quick taps both count.
+    setCart((c) => {
+      const next = { ...c };
+      const qty = (c[m.id]?.qty ?? 0) + delta;
+      if (qty <= 0) delete next[m.id]; else next[m.id] = { qty, note: c[m.id]?.note ?? '' };
+      return next;
+    });
   };
 
   const sendKot = (print: boolean) => run(async () => {
@@ -136,30 +128,7 @@ export default function OrderScreen() {
 
   return (
     <div className="pos" data-tab={tab}>
-      <aside className="pos-cats">
-        <button className={cat === 'all' && !q ? 'active' : ''} onClick={() => { setCat('all'); setQ(''); }}><T>All items</T></button>
-        {catalog.items.some((m) => m.is_special) && <button className={cat === 'special' ? 'active' : ''} onClick={() => { setCat('special'); setQ(''); }}>★ Today's specials</button>}
-        {catalog.categories.filter((c) => c.active).map((c) => (
-          <button key={c.id} className={cat === c.id && !q ? 'active' : ''} onClick={() => { setCat(c.id); setQ(''); }}>{c.name}</button>
-        ))}
-      </aside>
-
-      <section className="pos-menu">
-        <div className="row" style={{ marginBottom: 10 }}>
-          <input placeholder="Search item or code…" value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-        <div className="pos-items">
-          {items.map((m) => (
-            <button key={m.id} className={`item-btn ${m.is_veg ? '' : 'non'}`} disabled={!m.available || !live} onClick={() => add(m)}
-              title={m.available ? m.description || m.name : 'Not available'}>
-              {cart[m.id] && <span className="q">{cart[m.id].qty}</span>}
-              <span className="nm">{m.name}</span>
-              <span className="row between"><span className="pr">{rupees(m.price)}</span>{m.is_special ? <span className="star">★</span> : null}{!m.available && <span className="small err"><T>Sold out</T></span>}</span>
-            </button>
-          ))}
-        </div>
-        {!items.length && <div className="empty"><T>No items match.</T></div>}
-      </section>
+      <MenuPicker items={catalog.items} categories={catalog.categories} qtyOf={(mid) => cart[mid]?.qty ?? 0} onAdd={(m, n) => add(m, n)} disabled={!live} />
 
       <aside className="pos-cart">
         <div className="cart-head">
@@ -191,7 +160,7 @@ export default function OrderScreen() {
           {grouped.map(({ kot, items: its }) => (
             <div key={kot.id}>
               <div className="kot-group row between">
-                <span>KOT #{kot.kot_no} · {elapsed(kot.created_at)} ago{kot.source === 'qr' ? ' · QR' : ''}</span>
+                <span>KOT #{kot.kot_no} · {elapsed(kot.created_at)} ago{kot.source === 'qr' ? ' · QR' : kot.source === 'kiosk' ? ' · Touch screen' : ''}</span>
                 <button className="btn ghost sm" title="Print KOT" onClick={() => run(() => printKot(kot.id))}><Icon name="printer" size={16} /></button>
               </div>
               {its.map((i) => (
@@ -306,6 +275,7 @@ function Totals({ order, cartTotal }: { order: Order; cartTotal: number }) {
     return (
       <div className="totals">
         <div className="row"><span><T>Bill no.</T></span><b>{b.bill_label}</b></div>
+        <div className="row small"><span>Bill ID</span><span>{b.bill_code}</span></div>
         <div className="row"><span>Sub total ({b.total_qty} items)</span><span>{rupees(b.subtotal)}</span></div>
         {b.discount > 0 && <div className="row"><span><T>Discount</T></span><span>−{rupees(b.discount)}</span></div>}
         {b.service_charge > 0 && <div className="row"><span><T>Service charge</T></span><span>{rupees(b.service_charge)}</span></div>}

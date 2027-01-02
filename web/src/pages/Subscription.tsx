@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { api } from '../api';
 import { Loading, Modal, useAction, useLoad } from '../ui';
+import { planSaving } from '../core/subscription';
+import { PLAN_KIND } from '../plans';
 import type { SubState } from '../types';
 
-type Plan = { id: string; name: string; price: number; days: number };
+
+type Plan = { id: string; name: string; price: number; days: number; for: 'counter' | 'restaurant' | 'all' };
 type Data = {
-  state: SubState; code: string; upiId: string; payeeName: string; plans: Plan[];
+  state: SubState; code: string; upiId: string; payeeName: string; mode: 'counter' | 'restaurant'; plans: Plan[];
   payments: { id: number; plan_name: string; amount: number; utr: string; status: string; created_at: string; note: string }[];
 };
 
@@ -29,21 +32,30 @@ export default function Subscription() {
             <div><div className="small muted">Status</div><b style={{ fontSize: 20 }}>{SUB_TEXT[s.status]}</b></div>
             {s.until && <div style={{ textAlign: 'right' }}><div className="small muted">{s.status === 'trial' ? 'Trial ends' : 'Paid until'}</div><b>{s.until}</b>{s.daysLeft !== null && s.daysLeft >= 0 && <div className="small muted">{s.daysLeft} days left</div>}</div>}
           </div>
+          {s.status === 'trial' && <div className="muted">Everything is included in the trial. Pay any time before it ends: the days left are added on top, so you lose nothing.</div>}
           {s.status === 'free' && <div className="muted">This restaurant was set up by YorMenu without an end date. Billing never stops and there is no payment to make.</div>}
           {(s.status === 'grace' || s.status === 'expired') && <div className="err">Renew now. {s.status === 'expired' ? 'New bills are blocked until a payment is confirmed.' : 'Billing stops in a few days.'}</div>}
         </div>
 
         {s.status !== 'free' && (
-          <div className="grid2">
-            {data.plans.map((p) => (
-              <div key={p.id} className="card pad stack">
-                <b>{p.name}</b>
-                <div style={{ fontSize: 26, fontWeight: 800 }}>₹{p.price.toLocaleString('en-IN')}</div>
-                <div className="small muted">{p.days} days</div>
-                <button className="btn primary" onClick={() => setPay(p)}>Pay with UPI</button>
+          (['counter', 'restaurant', 'all'] as const).filter((k) => data.plans.some((p) => p.for === k)).map((k) => (
+            <section key={k} className="stack">
+              {k !== 'all' && <div><h2>{PLAN_KIND[k].title}</h2><div className="muted">{PLAN_KIND[k].text}{data.mode === 'counter' && k === 'restaurant' ? ' Take this one when you start serving at tables.' : ''}</div></div>}
+              <div className="grid2">
+                {data.plans.filter((p) => p.for === k).map((p) => {
+                  const save = planSaving(p, data.plans);
+                  return (
+                    <div key={p.id} className={`card pad plan ${save ? 'best' : ''}`}>
+                      <b>{p.name}</b>
+                      <div className="plan-price">₹{p.price.toLocaleString('en-IN')}</div>
+                      <div className="muted">{p.days} days{save > 0 && <b className="plan-save">You save ₹{save.toLocaleString('en-IN')}</b>}</div>
+                      <button className={`btn ${save ? 'primary' : ''}`} onClick={() => setPay(p)}>Pay with UPI</button>
+                    </div>
+                  );
+                })}
               </div>
-            ))}
-          </div>
+            </section>
+          ))
         )}
 
         {data.payments.length > 0 && (

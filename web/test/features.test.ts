@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { setup } from './helpers.js';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, updateDoc, setDoc } from 'firebase/firestore';
 
 
 let env: Awaited<ReturnType<typeof setup>>;
@@ -275,12 +275,21 @@ describe('self sign-up, quick billing, subscription', () => {
     files: [{ kind: 'fssai', name: 'fssai.jpg', type: 'image/jpeg', data: PHOTO }],
   };
 
-  it('a stall registers, gets approved, bills from a phone, and must renew after the trial', async () => {
+  it('a stall registers, is open at once on a 7-day trial, and must pay after it', async () => {
     const { device } = await import('./helpers.js');
     const phone = device();
-    expect((await phone.post('/api/public/register', { ...form, files: [] })).status).toBe(400);
-    expect((await phone.post('/api/public/register', form)).status).toBe(201);
-    expect((await phone.get('/api/public/register/status')).body.status).toBe('pending');
+    expect((await phone.post('/api/public/register', { ...form, password: 'short1' })).status).toBe(400);
+    const open = await phone.post('/api/public/register', form);
+    expect(open.status).toBe(201);
+    expect(open.body).toMatchObject({ status: 'active', username: 'ravi' });
+    // No waiting and no second login: the same phone is already in.
+    const first = (await phone.get('/api/me')).body;
+    expect(first.restaurant.code).toBe(open.body.code);
+    expect(first.subscription).toMatchObject({ status: 'trial', daysLeft: 7 });
+    // One free trial per mobile number.
+    const second = await device().post('/api/public/register', { ...form, username: 'ravi2' });
+    expect(second.status).toBe(409);
+    expect(second.body.error ?? second.body.message).toMatch(/already has a YorMenu shop/);
 
     const p = await platformLogin();
     const list = (await p.get('/api/platform/signups')).body;
@@ -289,6 +298,7 @@ describe('self sign-up, quick billing, subscription', () => {
     expect(detail.files[0].data).toBe(PHOTO);
     expect(JSON.stringify(detail)).not.toContain('ravi1234');
     const made = (await p.post(`/api/platform/signups/${list[0].uid}/approve`)).body;
+    expect(made.code).toBe(open.body.code);
     expect(made.code).toMatch(/^[A-Z2-9]{5}$/);
     expect((await phone.get('/api/public/register/status')).body).toMatchObject({ status: 'approved', code: made.code });
 
@@ -308,15 +318,18 @@ describe('self sign-up, quick billing, subscription', () => {
     expect(bill.body.bill.grand_total).toBe(8000);
     expect(bill.body.bill.payments[0].method).toBe('upi');
 
-    // Trial over (and grace over): new bills are blocked.
-    await updateDoc(doc(p.db, `restaurants/${made.id}`), { trial_ends: '2020-01-01' });
+    // Trial over: new bills are blocked from the very next day, by the app and by the security rules.
+    const yesterday = new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
+    await updateDoc(doc(p.db, `restaurants/${made.id}`), { trial_ends: yesterday });
+    await expect(setDoc(doc(owner.db, `restaurants/${made.id}/bills/5`), { id: 5 })).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(setDoc(doc(owner.db, `restaurants/${made.id}/orders/5`), { id: 5 })).rejects.toMatchObject({ code: 'permission-denied' });
     expect((await owner.get('/api/me')).body.subscription.status).toBe('expired');
     bill = await owner.post('/api/quick-bill', { items: [{ menuItemId: item.id, qty: 1 }], method: 'cash' });
     expect(bill.status).toBe(402);
 
     // Owner pays by UPI and sends the reference; platform confirms; billing works again.
     const sub = (await owner.get('/api/subscription')).body;
-    expect(sub.plans.every((pl: any) => pl.for !== 'restaurant')).toBe(true);
+    expect(sub.plans.map((pl: any) => [pl.price, pl.days])).toEqual([[499, 30], [4999, 365], [999, 30], [9999, 365]]);
     expect((await owner.post('/api/subscription/payments', { planId: sub.plans[0].id, utr: '431245678901' })).status).toBe(201);
     expect((await owner.post('/api/subscription/payments', { planId: sub.plans[0].id, utr: '431245678901' })).status).toBe(409);
     // Staff can't extend their own subscription.

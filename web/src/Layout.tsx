@@ -2,10 +2,12 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useSession } from './session';
 import { useLive, useOnline, beep, disconnectSocket } from './live';
-import { Loading, Modal, useToast } from './ui';
+import { Loading, Modal, useAction, useLoad, useToast } from './ui';
 import { Icon } from './icons';
 import { api, getCore } from './api';
-import { ROLE_LABEL } from './format';
+import { ROLE_LABEL, dateTimeOf } from './format';
+import { strongPassword } from './core/validate';
+import type { DeviceInfo } from './core/devices';
 import { LANGS, useT } from './i18n';
 import PrintStation from './PrintStation';
 import { UpdateBanner } from './appUpdate';
@@ -28,12 +30,13 @@ const NAV: NavItem[] = [
   { to: '/admin/settings', label: 'Settings', icon: 'gear', perm: 'settings.edit' },
   { to: '/admin/audit', label: 'Activity', icon: 'log', perm: 'audit.view' },
   { to: '/admin/subscription', label: 'Subscription', icon: 'badge', perm: 'settings.edit' },
+  { to: '/setup', label: 'Smart Setup', icon: 'wand', perm: 'menu.edit' },
   { to: '/printer', label: 'Printer', icon: 'printer', perm: '' },
   { to: '/help', label: 'Help & support', icon: 'help', perm: '' },
 ];
 
 /** Screens that are a "home": the back button leaves the app from here instead of going back. */
-const HOMES = ['/floor', '/kitchen', '/cleaning', '/quick', '/login', '/'];
+const HOMES = ['/kiosk', '/floor', '/kitchen', '/cleaning', '/quick', '/login', '/'];
 
 /** Go back one screen inside YorMenu; if there is nothing to go back to, go home. */
 export function goBack(nav: ReturnType<typeof useNavigate>, home: string) {
@@ -55,6 +58,7 @@ export function SupportCard({ s }: { s: Support }) {
 }
 
 export function homeFor(role: string, mode?: string) {
+  if (role === 'kiosk') return '/kiosk';
   if (mode === 'counter' && role !== 'chef' && role !== 'cleaner') return '/quick';
   if (role === 'chef') return '/kitchen';
   if (role === 'cleaner') return '/cleaning';
@@ -62,7 +66,7 @@ export function homeFor(role: string, mode?: string) {
 }
 
 /** Owner's brand colour, applied to buttons and highlights everywhere. */
-function useBrandColor(color: string | undefined) {
+export function useBrandColor(color: string | undefined) {
   useEffect(() => {
     const root = document.documentElement;
     if (!color) return;
@@ -97,6 +101,8 @@ export default function Layout() {
   const t = useT();
   const [badges, setBadges] = useState<{ requests: number; cleaning: number }>({ requests: 0, cleaning: 0 });
   const [account, setAccount] = useState(false);
+  const [more, setMore] = useState(false);
+  useEffect(() => { setMore(false); }, [loc.pathname]);
 
   const signOut = () => { disconnectSocket(); logout(); nav('/login'); };
   useBrandColor(me?.restaurant.settings.brandColor);
@@ -165,6 +171,9 @@ export default function Layout() {
   const items = NAV.filter((n) => (!n.perm || can(n.perm)) && !(counter && n.restaurantOnly) && !(!counter && n.counterOnly)
     && !(n.to === '/admin/subscription' && noSubscription));
   const onOrder = loc.pathname.startsWith('/order/');
+  const first = items.length <= 5 ? items : items.slice(0, 4);
+  const rest = items.slice(first.length);
+  const restAlerts = rest.reduce((n, i) => n + (i.badge ? badges[i.badge] : 0), 0);
   const badge = (n: NavItem) => (n.badge && badges[n.badge] > 0 ? <span className="dot">{badges[n.badge]}</span> : null);
   const setLang = async (lang: string) => { await api.patch('/me/prefs', { lang }).catch(() => {}); await refresh(); };
 
@@ -174,8 +183,8 @@ export default function Layout() {
       <UpdateBanner />
       {me.subscription && can('settings.edit') && (['grace', 'expired'].includes(me.subscription.status) || (me.subscription.status === 'trial' && (me.subscription.daysLeft ?? 99) <= 7)) && (
         <div className={`banner no-print ${me.subscription.status === 'trial' ? '' : 'danger'}`}>
-          {me.subscription.status === 'trial' ? `Free trial ends in ${me.subscription.daysLeft} days. ` : me.subscription.status === 'grace' ? 'Your subscription has ended. Billing stops in a few days. ' : 'Your subscription has ended. New bills are blocked. '}
-          <NavLink to="/admin/subscription"><b>Renew</b></NavLink>
+          {me.subscription.status === 'trial' ? `Free trial: ${me.subscription.daysLeft === 0 ? 'last day' : `${me.subscription.daysLeft} day${me.subscription.daysLeft === 1 ? '' : 's'} left`}. ` : me.subscription.status === 'grace' ? 'Your subscription has ended. Billing stops in a few days. ' : 'Your subscription has ended. New bills are blocked. '}
+          <NavLink to="/admin/subscription"><b>{me.subscription.status === 'trial' ? 'See plans' : 'Renew'}</b></NavLink>
         </div>
       )}
       <header className="topbar no-print">
@@ -188,14 +197,14 @@ export default function Layout() {
           <PrintStation />
           {/* Always in sight: in the menu below, Help is the last button and can be scrolled off the edge. */}
           <NavLink to="/help" className="btn ghost sm help-btn" title={t('Help & support')} aria-label={t('Help & support')}><Icon name="help" /><span>{t('Help')}</span></NavLink>
-          <select className="lang-select" aria-label={t('Language')} value={me.user.lang || 'en'} onChange={(e) => setLang(e.target.value)}>
+          <select className="lang-select wide-only" aria-label={t('Language')} value={me.user.lang || 'en'} onChange={(e) => setLang(e.target.value)}>
             {LANGS.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
           </select>
           <span className={`online ${online ? '' : 'off'}`} title={online ? 'Live' : 'Reconnecting…'} />
           {/* Tap your name for your account: change password, restaurant code. */}
           <button className="name name-btn" title={t('My account')} onClick={() => setAccount(true)}><b>{me.user.name}</b>{ROLE_LABEL[me.user.role]}</button>
           <button className="btn ghost sm account-icon" title={t('My account')} aria-label={t('My account')} onClick={() => setAccount(true)}><Icon name="users" /></button>
-          <button className="btn ghost sm" title={t('Log out')} aria-label={t('Log out')} onClick={signOut}><Icon name="logout" /></button>
+          <button className="btn ghost sm wide-only" title={t('Log out')} aria-label={t('Log out')} onClick={signOut}><Icon name="logout" /></button>
         </div>
       </header>
       {/* Main menu: one row of big picture buttons along the top, on every device. */}
@@ -207,7 +216,43 @@ export default function Layout() {
       <main className="main">
         <Suspense fallback={<Loading />}><Outlet /></Suspense>
       </main>
+      {/* Phones: the same buttons where the thumb is. The first four, and everything under More. */}
+      <nav className="phonenav no-print" aria-label="Main">
+        {first.map((n) => <NavLink key={n.to} to={n.to}><Icon name={n.icon} size={23} /><span>{t(n.label)}</span>{badge(n)}</NavLink>)}
+        {rest.length > 0 && <button className={rest.some((n) => loc.pathname.startsWith(n.to)) ? 'active' : ''} aria-haspopup="dialog" onClick={() => setMore(true)}><Icon name="grid" size={23} /><span>{t('More')}</span>{restAlerts > 0 && <span className="dot">{restAlerts}</span>}</button>}
+      </nav>
+      {more && (
+        <Modal title={me.restaurant.name} onClose={() => setMore(false)}>
+          <div className="more-grid">
+            {rest.map((n) => <NavLink key={n.to} to={n.to} onClick={() => setMore(false)}><Icon name={n.icon} size={25} /><span>{t(n.label)}</span>{badge(n)}</NavLink>)}
+          </div>
+          <div className="segmented more-lang" role="group" aria-label={t('Language')}>
+            {LANGS.map((l) => <button key={l.code} className={(me.user.lang || 'en') === l.code ? 'on' : ''} onClick={() => setLang(l.code)}>{l.label}</button>)}
+          </div>
+          <div className="row"><button className="btn grow" onClick={() => { setMore(false); setAccount(true); }}><Icon name="users" size={18} />{t('My account')}</button><button className="btn grow" onClick={signOut}><Icon name="logout" size={18} />{t('Log out')}</button></div>
+        </Modal>
+      )}
       {account && <AccountModal onClose={() => setAccount(false)} onLogout={signOut} />}
+    </div>
+  );
+}
+
+/** Where this login is in use, so a lost or shared phone can be logged out from here. */
+function MyDevices() {
+  const { me } = useSession();
+  const { data, reload } = useLoad(() => api.get<DeviceInfo[]>('/me/devices'));
+  const { run, busy } = useAction();
+  if (!data) return null;
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <h3 style={{ margin: 0 }}>Logged in on</h3>
+      {!data.length && <div className="small muted">This device. Others show here once they log in again.</div>}
+      {data.map((d) => (
+        <div key={d.id} className="row between">
+          <span>{d.name}<span className="small faint"> · since {dateTimeOf(d.at)}</span></span>
+          {d.current ? <span className="pill paid">This device</span> : <button className="btn sm danger" disabled={busy || !me} onClick={() => run(async () => { await api.post(`/me/devices/${d.id}/logout`); await reload(); }, 'That device was logged out')}>Log out</button>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -222,12 +267,12 @@ function AccountModal({ onClose, onLogout }: { onClose: () => void; onLogout: ()
   const [busy, setBusy] = useState(false);
   if (!me) return null;
   const mismatch = !!f.again && f.next !== f.again;
-  const ready = f.current && f.next.length >= 6 && f.next === f.again && !busy;
+  const ready = f.current && strongPassword(f.next) && f.next === f.again && !busy;
   const change = async () => {
     setBusy(true); setErr('');
     try {
       await api.post('/auth/change-password', { current: f.current, next: f.next });
-      toast('Password changed. Use the new password next time you log in.', 'ok');
+      toast('Password changed. Your other devices were logged out.', 'ok');
       onClose();
     } catch (e: any) { setErr(e?.message ?? 'Could not change the password'); } finally { setBusy(false); }
   };
@@ -238,10 +283,12 @@ function AccountModal({ onClose, onLogout }: { onClose: () => void; onLogout: ()
         <div><b style={{ fontSize: 17 }}>{me.user.name}</b><div className="muted">{ROLE_LABEL[me.user.role]} · {me.restaurant.name}</div></div>
         <div className="small muted">Restaurant code <b>{me.restaurant.code}</b> (used to log in)</div>
         <hr />
+        <MyDevices />
+        <hr />
         <h3 style={{ margin: 0 }}>{t('Change password')}</h3>
         <form className="stack" onSubmit={(e) => { e.preventDefault(); if (ready) void change(); }}>
           <label>Current password<input type="password" autoComplete="current-password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} /></label>
-          <label>New password (at least 6 characters)<input type="password" autoComplete="new-password" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} /></label>
+          <label>New password (8 or more, with a letter and a number)<input type="password" autoComplete="new-password" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} /></label>
           <label>New password again<input type="password" autoComplete="new-password" value={f.again} onChange={(e) => setF({ ...f, again: e.target.value })} /></label>
           {mismatch && <div className="err">The two new passwords are different.</div>}
           {err && <div className="err">{err}</div>}

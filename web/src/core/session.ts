@@ -1,7 +1,8 @@
 import { initializeApp, deleteApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signOut, type Auth } from 'firebase/auth';
-import { doc, getDoc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
-import { DB, Row, one } from './db';
+import { doc, getDoc, onSnapshot, runTransaction, type Unsubscribe } from 'firebase/firestore';
+import { DB, Row, nowStr, one } from './db';
+import { deviceLimit, deviceList, deviceName, liveSessions, sessionFields, thisDeviceId, type DeviceSession } from './devices';
 import { HttpError, forbidden } from './errors';
 import { Tenant } from './tenant';
 import type { LiveMirror } from './mirror';
@@ -33,7 +34,7 @@ export async function createLogin(main: FirebaseApp, email: string, password: st
     if (emu) connectAuthEmulator(auth, `http://${emu.host}:${emu.port}`, { disableWarnings: true });
     const cred = await createUserWithEmailAndPassword(auth, email, password).catch((e) => {
       if (e?.code === 'auth/email-already-in-use') throw new HttpError(409, 'That username is taken in this restaurant');
-      if (e?.code === 'auth/weak-password') throw new HttpError(400, 'Use at least 6 characters for the password');
+      if (e?.code === 'auth/weak-password') throw new HttpError(400, 'Use a longer password');
       throw e;
     });
     await signOut(auth);
@@ -52,7 +53,78 @@ type Watch = { uid: string; rid: number; member?: Row | null; rest?: Row | null;
 export class Sessions {
   private cache: Cache | null = null;
   private watch: Watch | null = null;
+  /** When this device signed in, as its login token says. */
+  private authTime = 0;
+  /** A sign-in or sign-out still being written down; nobody asks "who is this?" in the middle of it. */
+  private busy: Promise<unknown> = Promise.resolve();
+  readonly deviceId = thisDeviceId();
+  /** The app is told when this device was logged out from somewhere else. */
+  onRevoked: (() => void) | null = null;
   constructor(private db: DB, private auth: Auth, private mirror: LiveMirror | null = null) {}
+
+  private async readAuthTime(): Promise<number> {
+    return Number((await this.auth.currentUser!.getIdTokenResult()).claims.auth_time);
+  }
+  private signedInHere(m: Row) { return !m.session_times || m.session_times.includes(this.authTime); }
+
+  /**
+   * Gives this device one of the login's places. When all are taken, `replace` names the device
+   * to log out instead; without it the person is asked (409, with the list).
+   * `alone`: log out every other device too (after a password change).
+   */
+  registerDevice(rest: Row, opts: { replace?: string; alone?: boolean } = {}): Promise<void> {
+    const job = async () => {
+      this.clear();
+      const ref = doc(this.db, `members/${this.auth.currentUser!.uid}`);
+      const mine: DeviceSession = { name: deviceName(), auth_time: await this.readAuthTime(), at: nowStr() };
+      this.authTime = mine.auth_time;
+      const limit = deviceLimit(rest);
+      // A restaurant without a limit works as it always did.
+      if (limit === null) return;
+      await runTransaction(this.db, async (tx) => {
+        const m = (await tx.get(ref)).data();
+        let others = opts.alone ? [] : liveSessions(m).filter(([id]) => id !== this.deviceId && id !== opts.replace);
+        // The owner lowered the limit since: room is made by logging out the oldest ones as well.
+        if (opts.replace && others.length >= limit) others = others.slice(others.length - limit + 1);
+        if (others.length >= limit) {
+          throw new HttpError(409, `This login is already in use on ${others.length} device${others.length === 1 ? '' : 's'}, the most your restaurant allows.`,
+            { code: 'device_limit', limit, devices: deviceList(sessionFields(others)) });
+        }
+        tx.update(ref, sessionFields([...others, [this.deviceId, mine]]));
+      });
+    };
+    const p = this.busy.then(job);
+    this.busy = p.catch(() => {});
+    return p;
+  }
+
+  /** For a login that is just being created on this device: its first place. */
+  async firstDevice() {
+    this.clear();
+    this.authTime = await this.readAuthTime();
+    return sessionFields([[this.deviceId, { name: deviceName(), auth_time: this.authTime, at: nowStr() }]]);
+  }
+
+  /** Free this device's place and sign out. Works without internet too (the place is then freed by the next sign-in here). */
+  leave(): Promise<void> {
+    const u = this.auth.currentUser;
+    const job = async () => {
+      this.clear();
+      if (!u || this.auth.currentUser?.uid !== u.uid) return;
+      const ref = doc(this.db, `members/${u.uid}`);
+      const free = runTransaction(this.db, async (tx) => {
+        const m = (await tx.get(ref)).data();
+        if (m?.session_times) tx.update(ref, sessionFields(liveSessions(m).filter(([id]) => id !== this.deviceId)));
+      }).catch(() => {});
+      await Promise.race([free, new Promise((r) => setTimeout(r, 2500))]);
+      await signOut(this.auth);
+    };
+    const p = this.busy.then(job);
+    this.busy = p.catch(() => {});
+    return p;
+  }
+  /** Wait for a sign-out that is still finishing, so it can't end the next sign-in. */
+  settled() { return this.busy; }
 
   clear() {
     this.cache = null;
@@ -61,7 +133,7 @@ export class Sessions {
   }
 
   private build(m: Row | null | undefined, rest: Row | null | undefined): StaffAuth | null {
-    if (!m || !m.active || !rest || !rest.active) return null;
+    if (!m || !m.active || !rest || !rest.active || !this.signedInHere(m)) return null;
     return {
       kind: 'staff', userId: m.user_id, rid: m.rid, role: m.role, name: m.name, code: rest.code,
       tenant: new Tenant(this.db, m.rid, this.mirror), perms: effectivePerms(m.role, parseOverrides(rest.permissions)),
@@ -84,6 +156,7 @@ export class Sessions {
       fresh.member = !snap.metadata.fromCache;
       // A login always belongs to one restaurant; if that ever changes, start over.
       if (w.member && w.member.rid !== rid) return lost();
+      if (w.member && fresh.member && this.watch === w && !this.signedInHere(w.member)) { this.clear(); this.onRevoked?.(); return; }
       check();
     }, lost));
     w.stops.push(onSnapshot(doc(this.db, `restaurants/${rid}`), (snap) => {
@@ -95,12 +168,14 @@ export class Sessions {
   }
 
   async staff(): Promise<StaffAuth | null> {
+    await this.busy;
     const u = this.auth.currentUser;
     if (!u) return null;
     const w = this.watch;
     if (w && w.uid === u.uid && w.ready) return this.build(w.member, w.rest);
     if (w && w.uid !== u.uid) this.clear();
 
+    this.authTime = await this.readAuthTime();
     const m = await one(doc(this.db, `members/${u.uid}`));
     const rest = m && m.active ? await one(doc(this.db, `restaurants/${m.rid}`)) : undefined;
     const staff = this.build(m, rest);

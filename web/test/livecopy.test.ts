@@ -102,6 +102,9 @@ describe('Excel backup and restore', () => {
 
     const itemId = env.itemId(rid, 'Water Bottle');
     const paths = [`restaurants/${rid}/orders/${o.body.id}`, `restaurants/${rid}/bills/${billed.body.bill.id}`, `restaurants/${rid}/menu_items/${itemId}`];
+    // A full-size photo is longer than one Excel cell, so it is split over several.
+    expect((await owner.put(`/api/menu/items/${itemId}/image`, { data: `data:image/jpeg;base64,${'Ab1/'.repeat(27000)}` })).status).toBe(200);
+    paths.push(`restaurants/${rid}/menu_images/${itemId}`);
     const before = await Promise.all(paths.map((p) => saved(owner, p)));
 
     const file = await owner.get('/api/backup?activity=1');

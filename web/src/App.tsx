@@ -1,4 +1,5 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { kioskLocked } from './kioskLock';
 import { useSession } from './session';
 import Layout, { homeFor } from './Layout';
 import Login from './pages/Login';
@@ -28,6 +29,8 @@ const PrinterSetup = lazy(() => import('./pages/PrinterSetup'));
 const QuickBill = lazy(() => import('./pages/QuickBill'));
 const Register = lazy(() => import('./pages/Register'));
 const Subscription = lazy(() => import('./pages/Subscription'));
+const Kiosk = lazy(() => import('./pages/Kiosk'));
+const Setup = lazy(() => import('./pages/Setup'));
 
 function Guard({ perm, children }: { perm: string; children: ReactElement }) {
   const { can, me } = useSession();
@@ -46,8 +49,19 @@ function Private() {
   return <Layout />;
 }
 
+/** The customer touch screen fills the whole display, without the staff menu around it. */
+function KioskOnly() {
+  const { me, loading, can } = useSession();
+  if (loading) return <Loading />;
+  if (!me) return <Navigate to="/login" replace />;
+  return can('kiosk.order') ? <Kiosk /> : <Navigate to="/help" replace />;
+}
+
 export default function App() {
   const { me } = useSession();
+  const { pathname } = useLocation();
+  // Left open for customers: whatever address is typed, only the touch screen shows until staff unlock it.
+  if (me && kioskLocked() && pathname !== '/kiosk') return <Navigate to="/kiosk" replace />;
   return (
     <Suspense fallback={<Loading />}>
     <Routes>
@@ -56,6 +70,7 @@ export default function App() {
       <Route path="/register" element={<Register />} />
       <Route path="/platform" element={<Platform />} />
       <Route path="/t/:token" element={<Guest />} />
+      <Route path="/kiosk" element={<KioskOnly />} />
       <Route element={<Private />}>
         <Route path="/floor" element={<Guard perm="floor.view"><Floor /></Guard>} />
         <Route path="/order/:id" element={<Guard perm="floor.view"><OrderScreen /></Guard>} />
@@ -74,6 +89,7 @@ export default function App() {
         <Route path="/help" element={<Help />} />
         <Route path="/printer" element={<PrinterSetup />} />
         <Route path="/admin/subscription" element={<Guard perm="settings.edit"><Subscription /></Guard>} />
+        <Route path="/setup" element={<Guard perm="menu.edit"><Setup /></Guard>} />
         <Route path="/quick" element={<Guard perm="bill.generate"><QuickBill /></Guard>} />
       </Route>
       <Route path="*" element={<Navigate to={me ? homeFor(me.user.role, me.restaurant.settings.businessMode) : '/'} replace />} />

@@ -78,6 +78,8 @@ export type BillTicket = {
   taxes: { name: string; rate: number; amount: number }[]; roundOff: number; grandTotal: number; footer: string;
   /** GST heading ("TAX INVOICE" / "BILL OF SUPPLY") and the note under the total. */
   docTitle?: string; taxNote?: string;
+  /** Searchable ID of this one bill, e.g. 270102-152. */
+  billId?: string; printBillId?: boolean;
 };
 
 const rs = (paise: number) => (paise / 100).toFixed(2);
@@ -92,7 +94,9 @@ export function billEscPos(b: BillTicket, cols = 48): Uint8Array {
   if (b.docTitle) p.bold(true).line(b.docTitle).bold(false);
   p.align('left').rule();
   if (b.customer) p.line(`Name: ${b.customer}`);
-  p.cols2(`Date: ${b.date}`, b.where).cols2(`Cashier: ${b.cashier}`, `Bill No: ${b.billNo}`).rule();
+  p.cols2(`Date: ${b.date}`, b.where).cols2(`Cashier: ${b.cashier}`, `Bill No: ${b.billNo}`);
+  if (b.billId && b.printBillId) p.line(`Bill ID: ${b.billId}`);
+  p.rule();
   if (cols >= 40) {
     const nameW = cols - 24;
     p.line('Item'.padEnd(nameW) + 'Qty'.padStart(4) + 'Price'.padStart(10) + 'Amt'.padStart(10)).rule();

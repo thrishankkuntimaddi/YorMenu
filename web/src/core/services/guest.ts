@@ -23,11 +23,14 @@ import { parseSettings } from '../settings.js';
 
 /** Keep the public profile in step with the restaurant settings. */
 export async function publishProfile(db: DB, rid: number, rest: Row) {
+  await setDoc(doc(db, `restaurants/${rid}/public/profile`), profileOf(rest));
+}
+export function profileOf(rest: Row) {
   const s = parseSettings(rest.settings);
-  await setDoc(doc(db, `restaurants/${rid}/public/profile`), {
+  return {
     name: rest.name, address: rest.address ?? '', phone: rest.phone ?? '', active: rest.active ?? 1, qrOrdering: s.qrOrdering,
     taxNote: s.taxMode === 'exclusive' && s.taxes.length ? `+ ${s.taxes.map((x) => `${x.name} ${x.rate}%`).join(' + ')}` : '',
-  });
+  };
 }
 
 export async function resolveQr(db: DB, token: string) {
@@ -52,7 +55,7 @@ export async function publicMenu(db: DB, token: string) {
     taxNote: profile.taxNote,
     categories: categories.sort(by('sort', 'id')).map((c) => ({ id: c.id, name: c.name })),
     items: items.sort(by('sort', 'id')).map((m) => ({
-      id: m.id, category_id: m.category_id, name: m.name, description: m.description, price: m.price, is_veg: m.is_veg, is_special: m.is_special, available: m.available,
+      id: m.id, category_id: m.category_id, name: m.name, description: m.description, price: m.price, is_veg: m.is_veg, is_special: m.is_special, available: m.available, image_v: m.image_v ?? null,
     })),
   };
 }

@@ -6,6 +6,7 @@ import { fbDb } from '../firebase';
 import { Loading, Modal, useAction, useToast, VegMark } from '../ui';
 import { rupees } from '../format';
 import { Scene } from '../scenes';
+import { FoodPhoto } from '../MenuPicker';
 import { stageOf, type Live, type Sent } from '../guestStage';
 
 type Menu = {
@@ -15,7 +16,7 @@ type Menu = {
   qrOrdering: boolean;
   taxNote: string;
   categories: { id: number; name: string }[];
-  items: { id: number; category_id: number; name: string; description: string; price: number; is_veg: number; is_special: number; available: number }[];
+  items: { id: number; category_id: number; name: string; description: string; price: number; is_veg: number; is_special: number; available: number; image_v?: number | null }[];
 };
 
 
@@ -171,10 +172,10 @@ export default function Guest() {
         {specials.length > 0 && <a href="#specials">★ Specials</a>}
         {menu.categories.map((c) => <a key={c.id} href={`#c${c.id}`}>{c.name}</a>)}
       </div>
-      {specials.length > 0 && <Section id="specials" title="★ Today's specials" items={specials} cart={cart} add={add} ordering={menu.qrOrdering && !closed} />}
+      {specials.length > 0 && <Section id="specials" title="★ Today's specials" items={specials} cart={cart} add={add} ordering={menu.qrOrdering && !closed} rid={menu.rid} />}
       {menu.categories.map((c) => {
         const its = items.filter((i) => i.category_id === c.id);
-        return its.length ? <Section key={c.id} id={`c${c.id}`} title={c.name} items={its} cart={cart} add={add} ordering={menu.qrOrdering && !closed} /> : null;
+        return its.length ? <Section key={c.id} id={`c${c.id}`} title={c.name} items={its} cart={cart} add={add} ordering={menu.qrOrdering && !closed} rid={menu.rid} /> : null;
       })}
       {menu.taxNote && <div className="small faint" style={{ padding: 16 }}>Prices exclude taxes ({menu.taxNote}).</div>}
 
@@ -271,13 +272,14 @@ function JoinModal({ menu, token, onClose, onSent }: { menu: Menu; token: string
   );
 }
 
-function Section({ id, title, items, cart, add, ordering }: { id: string; title: string; items: Menu['items']; cart: Record<number, number>; add: (id: number, d: number) => void; ordering: boolean }) {
+function Section({ id, title, items, cart, add, ordering, rid }: { rid: number; id: string; title: string; items: Menu['items']; cart: Record<number, number>; add: (id: number, d: number) => void; ordering: boolean }) {
   return (
     <div id={id} style={{ scrollMarginTop: 56 }}>
       <div className="section-title" style={{ padding: '0 16px' }}>{title}</div>
       {items.map((i) => (
         <div key={i.id} className="guest-item" style={i.available ? undefined : { opacity: .5 }}>
           <VegMark veg={i.is_veg} />
+          {i.image_v ? <FoodPhoto rid={rid} item={i} className="thumb guest-photo" /> : null}
           <div className="grow">
             <div className="guest-name">{i.name}</div>
             {i.description && <div className="small muted">{i.description}</div>}

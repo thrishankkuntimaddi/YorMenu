@@ -95,7 +95,7 @@ export default function Floor() {
           </div>
         );
       })}
-      {!data.tables.length && <div className="empty">No tables yet. An owner or manager can add them under Floor plan.</div>}
+      {!data.tables.length && <div className="empty">No tables yet. An owner or manager can add them in Smart Setup or under Floor plan.</div>}
       {newOrder && <NewOrderModal type={newOrder} onClose={() => setNewOrder(null)} onCreated={(id) => nav(`/order/${id}`)} />}
     </div>
   );

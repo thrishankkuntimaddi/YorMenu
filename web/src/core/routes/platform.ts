@@ -6,7 +6,8 @@ import type { AppDeps } from '../index.js';
 import { DB, Row, all, by, newId, nowStr, one, q } from '../db.js';
 import { badRequest, conflict, notFound, HttpError } from '../errors.js';
 import { createLogin } from '../session.js';
-import { parse, id } from '../validate.js';
+import { newPassword, parse, id } from '../validate.js';
+import { DEFAULT_DEVICE_LIMIT } from '../devices.js';
 import { settingsSchema } from '../settings.js';
 import { permsMap } from '../permissions.js';
 import { subscriptionState } from '../subscription.js';
@@ -88,19 +89,14 @@ export async function createRestaurant(deps: Pick<AppDeps, 'db' | 'app'>, b: {
   /** Free trial before the subscription is needed (restaurants made without one never expire). */
   trialDays?: number;
   signupUid?: string;
+  /** How many devices one login may be signed in on. */
+  deviceLimit?: number;
 }) {
   const { db, app } = deps;
   const code = b.code?.trim() ? b.code.trim().toUpperCase() : await newRestaurantCode(db);
   if (await one(doc(db, `restaurant_codes/${code}`)).catch(() => undefined)) throw conflict('That restaurant code is taken');
   const rid = await freeRestaurantId(db);
-  const rest = {
-    id: rid, code, name: b.name, address: b.address ?? '', city: b.city ?? '', state: b.state ?? '', phone: b.phone ?? '', email: b.email ?? '',
-    gstin: b.gstin ?? '', plan: b.plan ?? 'free', platform_notes: b.platformNotes ?? '', active: 1, suspend_reason: '',
-    settings: JSON.stringify(settingsSchema.parse(b.settings ?? {})), permissions: '{}', perms: permsMap({}),
-    trial_ends: b.trialDays ? dateAfter(b.trialDays) : null, paid_until: null, plan_id: b.trialDays ? 'trial' : (b.plan ?? 'free'),
-    signup_uid: b.signupUid ?? null,
-    bill_seq: 0, kot_seq: 0, kot_seq_date: null, order_seq: 0, order_seq_date: null, created_at: nowStr(),
-  };
+  const rest = newRestaurantDoc(rid, code, b);
   const batch = writeBatch(db);
   batch.set(doc(db, `restaurant_codes/${code}`), { rid });
   batch.set(doc(db, `restaurants/${rid}`), rest);
@@ -108,6 +104,20 @@ export async function createRestaurant(deps: Pick<AppDeps, 'db' | 'app'>, b: {
   await publishProfile(db, rid, rest);
   await addStaff(app, db, rid, code, { ...b.owner, role: 'owner' }, undefined, b.ownerAuth);
   return { id: rid, code };
+}
+
+export function newRestaurantDoc(rid: number, code: string, b: {
+  name: string; address?: string; city?: string; state?: string; phone?: string; email?: string; gstin?: string; plan?: string; platformNotes?: string;
+  settings?: Record<string, unknown>; trialDays?: number; signupUid?: string; deviceLimit?: number;
+}) {
+  return {
+    id: rid, code, name: b.name, address: b.address ?? '', city: b.city ?? '', state: b.state ?? '', phone: b.phone ?? '', email: b.email ?? '',
+    gstin: b.gstin ?? '', plan: b.plan ?? 'free', platform_notes: b.platformNotes ?? '', active: 1, suspend_reason: '',
+    settings: JSON.stringify(settingsSchema.parse({ printBillId: true, ...b.settings })), permissions: '{}', perms: permsMap({}),
+    trial_ends: b.trialDays ? dateAfter(b.trialDays) : null, trial_grace: 0, paid_until: null, plan_id: b.trialDays ? 'trial' : (b.plan ?? 'free'),
+    signup_uid: b.signupUid ?? null, device_limit: b.deviceLimit ?? DEFAULT_DEVICE_LIMIT,
+    bill_seq: 0, kot_seq: 0, kot_seq_date: null, order_seq: 0, order_seq_date: null, created_at: nowStr(),
+  };
 }
 
 /**
@@ -240,7 +250,7 @@ export function platformRoutes({ db, app, auth, sessions }: AppDeps) {
       code: z.string().trim().regex(/^[A-Za-z0-9-]{3,20}$/, '3-20 letters, numbers or dashes').optional(),
       owner: z.object({
         name: z.string().trim().min(1), username: z.string().trim().regex(/^[A-Za-z0-9._-]{3,40}$/, '3-40 letters, numbers, dots or dashes'),
-        password: z.string().min(6), phone: z.string().max(20).default(''), email: z.string().max(120).default(''),
+        password: newPassword, phone: z.string().max(20).default(''), email: z.string().max(120).default(''),
       }),
     }), req.body);
     const out = await createRestaurant({ db, app }, b);
@@ -291,7 +301,7 @@ export function platformRoutes({ db, app, auth, sessions }: AppDeps) {
   /** Owner forgot the password: support sets a temporary one (a fresh login replaces the old). */
   r.post('/platform/restaurants/:id/reset-login', async (req, res) => {
     const rid = parse(id, req.params.id);
-    const b = parse(z.object({ userId: id, password: z.string().min(6, 'Use at least 6 characters') }), req.body);
+    const b = parse(z.object({ userId: id, password: newPassword }), req.body);
     const x = await restaurant(rid);
     const u = await one(doc(db, `restaurants/${rid}/users/${b.userId}`));
     if (!u || !['owner', 'trustee', 'manager'].includes(u.role)) throw notFound('Login not found');

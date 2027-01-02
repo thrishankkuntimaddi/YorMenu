@@ -1,10 +1,11 @@
-export const ROLES = ['owner', 'trustee', 'manager', 'cashier', 'server', 'chef', 'cleaner'] as const;
+export const ROLES = ['owner', 'trustee', 'manager', 'cashier', 'server', 'chef', 'cleaner', 'kiosk'] as const;
 export type Role = (typeof ROLES)[number];
 
 const ADMIN: Role[] = ['owner', 'trustee'];
 const MGMT: Role[] = [...ADMIN, 'manager'];
 const FRONT: Role[] = [...MGMT, 'cashier'];
-const STAFF_ROLES: Role[] = ['cashier', 'server', 'chef', 'cleaner'];
+/** `kiosk` is a touch screen that customers order on, not a person: it can only ever place orders. */
+const STAFF_ROLES: Role[] = ['cashier', 'server', 'chef', 'cleaner', 'kiosk'];
 
 type Def = {
   group: string;
@@ -15,7 +16,7 @@ type Def = {
   ceiling: Role[];
 };
 
-const ALL: Role[] = [...ROLES];
+const ALL: Role[] = ROLES.filter((r) => r !== 'kiosk');
 
 /** Every permission, grouped for the matrix screen. Anything not granted is denied. */
 export const PERMISSION_DEFS = {
@@ -31,6 +32,8 @@ export const PERMISSION_DEFS = {
   'order.cancel': { group: 'Tables & orders', label: 'Cancel a whole order', defaults: MGMT, ceiling: FRONT },
   'customer.viewPhone': { group: 'Tables & orders', label: "See customers' phone numbers", defaults: [...FRONT, 'server'], ceiling: [...FRONT, 'server'] },
   'guest.handle': { group: 'Tables & orders', label: 'Accept QR orders / guest calls', defaults: [...FRONT, 'server'], ceiling: [...FRONT, 'server'] },
+
+  'kiosk.order': { group: 'Tables & orders', label: 'Place orders on the customer touch screen', defaults: [...FRONT, 'kiosk'], ceiling: [...FRONT, 'server', 'kiosk'] },
 
   // Billing
   'bill.view': { group: 'Billing', label: 'See bills and payments', defaults: FRONT, ceiling: [...FRONT, 'server'] },

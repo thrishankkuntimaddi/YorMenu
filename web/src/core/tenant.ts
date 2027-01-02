@@ -4,7 +4,7 @@ import { notFound } from './errors';
 import type { LiveMirror } from './mirror';
 
 export const TENANT_COLLECTIONS = [
-  'users', 'sections', 'tables', 'menu_categories', 'menu_items', 'orders', 'bills', 'cleaning_tasks',
+  'users', 'sections', 'tables', 'menu_categories', 'menu_items', 'menu_images', 'orders', 'bills', 'cleaning_tasks',
   'guest_requests', 'audit_log', 'print_jobs',
 ] as const;
 export type Coll = (typeof TENANT_COLLECTIONS)[number];

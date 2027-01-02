@@ -5,7 +5,7 @@ import { SUB_TEXT } from './Subscription';
 
 const P = api.platform;
 
-/** New shops that registered themselves: check documents, then approve or reject. */
+/** New shops that registered themselves. They start their trial at once; look at each one and mark it checked, or stop it. */
 export function Signups() {
   const [status, setStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const { data, error, reload } = useLoad(() => P.get<any[]>(`/platform/signups?status=${status}`), [status]);
@@ -14,7 +14,7 @@ export function Signups() {
     <div className="stack">
       <div className="page-head"><h1>Sign-ups</h1>
         <select style={{ width: 'auto' }} value={status} onChange={(e) => setStatus(e.target.value as typeof status)}>
-          <option value="pending">Waiting</option><option value="approved">Approved</option><option value="rejected">Rejected</option>
+          <option value="pending">To check</option><option value="approved">Checked</option><option value="rejected">Stopped</option>
         </select>
       </div>
       {!data ? <Loading error={error} /> : !data.length ? <div className="empty">Nothing here.</div> : (
@@ -41,12 +41,13 @@ function SignupDetail({ uid, onClose }: { uid: string; onClose: () => void }) {
   const [zoom, setZoom] = useState<string | null>(null);
   const { run, busy } = useAction();
   if (!data) return <Modal title="Sign-up" onClose={onClose}><Loading error={error} /></Modal>;
+  const live = data.status === 'active';
   const row = (k: string, v: string) => v ? <div className="row between"><span className="muted">{k}</span><b style={{ textAlign: 'right' }}>{v}</b></div> : null;
   return (
     <Modal wide title={data.businessName} onClose={onClose}
-      footer={data.status === 'pending' && !made ? <>
-        <button className="btn danger" onClick={() => setReject(true)}>Reject</button>
-        <button className="btn primary" disabled={busy} onClick={() => run(async () => { const r = await P.post<{ code: string }>(`/platform/signups/${uid}/approve`); setMade(r.code); }, 'Approved. Shop created.')}>Approve &amp; create shop</button>
+      footer={['pending', 'active'].includes(data.status) && !made ? <>
+        <button className="btn danger" onClick={() => setReject(true)}>{live ? 'Stop this shop' : 'Reject'}</button>
+        <button className="btn primary" disabled={busy} onClick={() => run(async () => { const r = await P.post<{ code: string }>(`/platform/signups/${uid}/approve`); if (live) onClose(); else setMade(r.code); }, live ? 'Marked as checked' : 'Approved. Shop created.')}>{live ? 'Mark as checked' : <>Approve &amp; create shop</>}</button>
       </> : <button className="btn" onClick={onClose}>Close</button>}>
       {made && <div className="callout">Shop created. Code <b>{made}</b>. Call {data.ownerName} on {data.mobile} to tell them. They log in with this code, username <b>{data.username}</b> and their own password.</div>}
       <div className="grid2">
@@ -59,7 +60,8 @@ function SignupDetail({ uid, onClose }: { uid: string; onClose: () => void }) {
           {row('FSSAI no.', data.fssai)}
           {row('GSTIN', data.gstin)}
           {row('Username', data.username)}
-          {row('Status', data.status + (data.reason ? `: ${data.reason}` : ''))}
+          {row('Shop code', data.code ?? '')}
+          {row('Status', (live ? 'on free trial' : data.status) + (data.reason ? `: ${data.reason}` : ''))}
           {data.mobile && <a className="btn sm" href={`tel:${data.mobile}`}>Call {data.mobile}</a>}
         </div>
         <div className="grid2" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
@@ -72,7 +74,7 @@ function SignupDetail({ uid, onClose }: { uid: string; onClose: () => void }) {
         </div>
       </div>
       {zoom && <Modal wide title="Document" onClose={() => setZoom(null)}><img src={zoom} alt="" style={{ width: '100%' }} /></Modal>}
-      {reject && <PromptModal title="Reject this sign-up?" label="Reason (they will see it)" danger confirmText="Reject" onClose={() => setReject(false)}
+      {reject && <PromptModal title={live ? 'Stop this shop?' : 'Reject this sign-up?'} label="Reason (they will see it)" danger confirmText={live ? 'Stop shop' : 'Reject'} onClose={() => setReject(false)}
         onSubmit={(reason) => run(async () => { await P.post(`/platform/signups/${uid}/reject`, { reason }); setReject(false); onClose(); }, 'Rejected')} />}
     </Modal>
   );
@@ -97,7 +99,7 @@ export function Payments() {
           {data.map((p) => (
             <tr key={p.id}>
               <td><b>{p.restaurant}</b> <span className="faint small">{p.code}</span><div className="small faint">{p.state ? `${SUB_TEXT[p.state.status as keyof typeof SUB_TEXT]}${p.state.until ? ` till ${p.state.until}` : ''}` : ''}</div></td>
-              <td>{p.plan_name}<div className="small faint">₹{p.amount} · {p.days} days</div></td>
+              <td>{p.plan_name}<div className="small faint">₹{p.amount} · {p.plan?.days ?? p.days} days</div>{p.plan && p.plan.price !== p.amount && <div className="err small">The plan costs ₹{p.plan.price}. Check the amount you received.</div>}</td>
               <td className="small">UTR <b>{p.utr}</b><div className="faint">{p.created_at?.slice(0, 16)} · {p.by_name}</div></td>
               <td className="r">{p.status === 'pending' && <div className="row" style={{ justifyContent: 'flex-end' }}>
                 <button className="btn sm" onClick={() => setRej(p)}>Reject</button>

@@ -247,8 +247,8 @@ function KotGuide({ canTest }: { canTest: boolean }) {
       <div className="card pad stack">
         <h2>Option C · Bluetooth printer with an Android tablet</h2>
         <ol className="steps">
-          <li>Pair the printer in Android Bluetooth settings.</li>
-          <li>In the YorMenu Android app open <Link to="/printer">Printer</Link>, choose <b>Bluetooth</b>, tap <b>Find paired printers</b> and pick it. A test slip prints.</li>
+          <li>Switch on the printer. In older versions of the app, also pair it in Android Bluetooth settings first.</li>
+          <li>In the YorMenu Android app open <Link to="/printer">Printer</Link>, choose <b>Bluetooth</b>, tap <b>Find my printer</b> (or <b>Find paired printers</b>) and pick it. A test slip prints.</li>
           <li>Tick <b>Print KOTs here</b>, then open Kitchen and tick <b>Auto-print KOTs</b>.</li>
         </ol>
       </div>

@@ -54,6 +54,7 @@ export default function Settings() {
             <label>GSTIN<input value={f.gstin} onChange={(e) => setF({ ...f, gstin: e.target.value })} /></label>
           </div>
           <label>Bill footer<input value={s.billFooter} onChange={(e) => set({ billFooter: e.target.value })} /></label>
+          <label className="check"><input type="checkbox" checked={!!s.printBillId} onChange={(e) => set({ printBillId: e.target.checked })} />Print the Bill ID on bills (like 270102-152), so a customer's bill is easy to find again</label>
           <label>Bill number prefix (optional)<input value={s.billPrefix} onChange={(e) => set({ billPrefix: e.target.value })} placeholder="e.g. AD-" /></label>
         </div>
 
@@ -77,6 +78,7 @@ export default function Settings() {
               <option value={60}>1 hour</option><option value={240}>4 hours</option><option value={720}>12 hours</option>
             </select>
           </label>
+          <DeviceLimit />
           <div className="small muted">Who can see customer phone numbers, give discounts or download reports is set in <a href="/admin/permissions">Permissions</a>.</div>
         </div>
 
@@ -131,6 +133,14 @@ export default function Settings() {
             </select>
           </label>
           <div className="small muted">Quick billing: tap the items, press Bill, and the receipt prints on the phone's printer. No tables or kitchen screens.</div>
+          <label>Staff pick items by
+            <select value={s.orderStyle ?? 'list'} onChange={(e) => set({ orderStyle: e.target.value as S['orderStyle'] })}>
+              <option value="list">List: names and prices</option>
+              <option value="pictures">Pictures: a photo on every button</option>
+              <option value="codes">Codes: type item numbers, like a billing machine</option>
+            </select>
+          </label>
+          <div className="small muted">Each device can switch at the top of its order screen and remembers its own choice. Customers can order by themselves on a <Link to="/kiosk">touch screen</Link>.</div>
           <label className="check"><input type="checkbox" checked={s.autoCleaning} onChange={(e) => set({ autoCleaning: e.target.checked })} />After payment, send the table to the cleaning crew</label>
           <label className="check"><input type="checkbox" checked={s.qrOrdering} onChange={(e) => set({ qrOrdering: e.target.checked })} />Guests can order from the table QR code (staff approve each order)</label>
           <label className="check"><input type="checkbox" checked={s.serversSeeAllTables} onChange={(e) => set({ serversSeeAllTables: e.target.checked })} />Servers can work on any table (untick: only their own)</label>
@@ -158,6 +168,26 @@ export default function Settings() {
         {me?.user.role === 'owner' && me.user.id !== 0 && <BackupCard />}
       </div>
     </div>
+  );
+}
+
+/** The owner decides how many devices one login may be used on. Off for restaurants that never set it. */
+function DeviceLimit() {
+  const { data, reload } = useLoad(() => api.get<{ deviceLimit: number | null; max: number; canEdit: boolean }>('/security'));
+  const { run, busy } = useAction();
+  if (!data) return null;
+  const save = (n: number) => {
+    if (data.deviceLimit === null && !confirm(`Allow each login on ${n} device${n === 1 ? '' : 's'} at most? When someone next logs in with a shared login, that login's other devices must log in once more.`)) return;
+    void run(async () => { await api.put('/security', { deviceLimit: n }); await reload(); }, 'Saved');
+  };
+  return (
+    <label>One login can be used on
+      <select value={data.deviceLimit ?? ''} disabled={busy || !data.canEdit} onChange={(e) => e.target.value && save(Number(e.target.value))}>
+        {data.deviceLimit === null && <option value="">Any number of devices</option>}
+        {Array.from({ length: data.max }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n} device{n === 1 ? '' : 's'} at a time</option>)}
+      </select>
+      <span className="small muted" style={{ fontWeight: 400 }}>{data.canEdit ? 'Saved as soon as you choose. See or log out a person\'s devices under Staff.' : 'Only the owner can change this.'}</span>
+    </label>
   );
 }
 

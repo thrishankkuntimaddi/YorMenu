@@ -2,6 +2,11 @@ import { Tenant } from '../tenant.js';
 import { salesSummary, itemSales, staffPerformance, cancelledItems, toCsv } from './reports.js';
 import { settingsOf } from './orders.js';
 import { Row, by } from '../db.js';
+import { billCode } from '../billId.js';
+
+function linesOf(b: Row): { name: string; qty: number; price: number; amount: number }[] {
+  try { return JSON.parse(b.breakdown).lines ?? []; } catch { return []; }
+}
 
 export type Period = 'day' | 'week' | 'month' | 'custom';
 
@@ -32,7 +37,7 @@ export async function reportBundle(t: Tenant, from: string, to: string) {
     cancelledItems(t, from, to), t.list('bills', ['business_date', '>=', from], ['business_date', '<=', to]), t.userMap(),
   ]);
   const bills = rawBills.sort(by('bill_no')).map((b) => ({
-    bill_no: b.bill_no, business_date: b.business_date, order_type: b.order_type, table_label: b.table_label, subtotal: b.subtotal,
+    bill_id: billCode(b as { business_date: string; bill_no: number }), lines: linesOf(b), bill_no: b.bill_no, business_date: b.business_date, order_type: b.order_type, table_label: b.table_label, subtotal: b.subtotal,
     discount: b.discount, service_charge: b.service_charge, tax_total: b.tax_total, round_off: b.round_off, grand_total: b.grand_total,
     status: b.status, void_reason: b.void_reason, cashier: users.get(b.cashier_id)?.name ?? null,
     payments: (b.payments as Row[]).map((p) => `${p.method} ${p.amount / 100}`).join(', ') || null,
@@ -126,11 +131,13 @@ export async function toXlsx(b: Bundle): Promise<Blob> {
     { header: 'Service', key: 'svc', width: 10 }, { header: 'Tax', key: 'tax', width: 10 }, { header: 'Round off', key: 'ro', width: 10 },
     { header: 'Total', key: 'total', width: 12 }, { header: 'Status', key: 'status', width: 9 }, { header: 'Payments', key: 'pay', width: 26 },
     { header: 'Cashier', key: 'cashier', width: 14 }, { header: 'Void reason', key: 'vr', width: 24 },
+    // New columns go last: owners have sheets of their own that read these by position.
+    { header: 'Bill ID', key: 'id', width: 14 },
   ];
   head(bl);
   for (const x of b.bills) {
     bl.addRow({
-      no: `${b.settings.billPrefix}${x.bill_no}`, date: x.business_date, type: ORDER_TYPE[x.order_type] ?? x.order_type, table: x.table_label ?? '',
+      id: x.bill_id, no: `${b.settings.billPrefix}${x.bill_no}`, date: x.business_date, type: ORDER_TYPE[x.order_type] ?? x.order_type, table: x.table_label ?? '',
       sub: rs(x.subtotal), disc: rs(x.discount), svc: rs(x.service_charge), tax: rs(x.tax_total), ro: rs(x.round_off), total: rs(x.grand_total),
       status: x.status, pay: x.payments ?? '', cashier: x.cashier ?? '', vr: x.void_reason ?? '',
     });
@@ -163,6 +170,22 @@ export async function toXlsx(b: Bundle): Promise<Blob> {
   head(c);
   b.cancelled.forEach((x: any) => c.addRow({ name: x.name, qty: x.qty, v: rs(x.price * x.qty), reason: x.cancel_reason, by: x.cancelled_by ?? '', at: x.created_at }));
 
+  // Bill-wise: what was on every single bill.
+  const bi = wb.addWorksheet('Bill items');
+  bi.columns = [
+    { header: 'Bill ID', key: 'id', width: 14 }, { header: 'Bill no', key: 'no', width: 10 }, { header: 'Date', key: 'date', width: 12 },
+    { header: 'Item', key: 'name', width: 32 }, { header: 'Qty', key: 'qty', width: 7 }, { header: 'Price', key: 'price', width: 11, style: { numFmt: rsFmt } },
+    { header: 'Amount', key: 'amount', width: 12, style: { numFmt: rsFmt } }, { header: 'Bill total', key: 'total', width: 12, style: { numFmt: rsFmt } }, { header: 'Status', key: 'status', width: 9 },
+  ];
+  head(bi);
+  for (const x of b.bills) {
+    x.lines.forEach((l, i) => bi.addRow({
+      id: x.bill_id, no: `${b.settings.billPrefix}${x.bill_no}`, date: x.business_date, name: l.name, qty: l.qty, price: rs(l.price), amount: rs(l.amount),
+      // Once per bill, so the column can be added up.
+      total: i === 0 ? rs(x.grand_total) : null, status: x.status,
+    }));
+  }
+
   return new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
 
@@ -170,7 +193,7 @@ export function toCsvBundle(b: Bundle): string {
   return toCsv(b.bills.map((x: any) => ({
     bill_no: `${b.settings.billPrefix}${x.bill_no}`, date: x.business_date, type: x.order_type, table: x.table_label ?? '',
     subtotal: rs(x.subtotal), discount: rs(x.discount), service_charge: rs(x.service_charge), tax: rs(x.tax_total),
-    round_off: rs(x.round_off), total: rs(x.grand_total), status: x.status, payments: x.payments ?? '', cashier: x.cashier ?? '',
+    round_off: rs(x.round_off), total: rs(x.grand_total), status: x.status, payments: x.payments ?? '', cashier: x.cashier ?? '', bill_id: x.bill_id,
   })));
 }
 

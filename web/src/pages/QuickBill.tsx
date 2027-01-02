@@ -1,15 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useCatalog } from '../catalog';
 import { useSession } from '../session';
-import { Loading, Modal, useAction, useToast, VegMark } from '../ui';
+import { Loading, Modal, useAction, useLoad, useToast, VegMark } from '../ui';
 import { rupees } from '../format';
 import { Icon } from '../icons';
+import { MenuPicker } from '../MenuPicker';
+import { useLive } from '../live';
 import { getDevicePrinter } from '../devicePrinter';
 import { printBill, WhatsAppModal } from './OrderScreen';
 import type { MenuItem, Order } from '../types';
 
+type Waiting = { id: number; order_no: number; where: string; customer_name: string; status: string; kiosk: boolean; items: { name: string; qty: number }[]; amount: number };
 type Method = 'cash' | 'upi' | 'card' | null;
 const METHODS: [Method, string][] = [['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], [null, 'Pay later']];
 
@@ -22,20 +25,24 @@ export default function QuickBill() {
   const { can } = useSession();
   const toast = useToast();
   const [cart, setCart] = useState<Record<number, number>>({});
-  const [cat, setCat] = useState<number | 'all' | 'special'>('all');
-  const [q, setQ] = useState('');
   const [tab, setTab] = useState<'menu' | 'order'>('menu');
   const [method, setMethod] = useState<Method>('cash');
   const [phone, setPhone] = useState('');
   const [done, setDone] = useState<Order | null>(null);
   const [wa, setWa] = useState(false);
   const { run, busy } = useAction();
+  // Orders from the touch screen (and unpaid parcels) come here to be paid.
+  const { data: waitingData, reload: reloadWaiting } = useLoad(() => api.get<Waiting[]>('/waiting-orders'));
+  useLive(['order:changed', 'bills:changed', 'reconnect'], reloadWaiting);
+  const waiting = waitingData ?? [];
+  const [showWaiting, setShowWaiting] = useState(false);
+  useEffect(() => { if (!waiting.length) setShowWaiting(false); }, [waiting.length]);
+  const settle = (id: number, m: Method) => run(async () => {
+    const o = await api.post<Order>(`/waiting-orders/${id}/bill`, { method: m });
+    setShowWaiting(false); setDone(o); void reloadWaiting();
+    if (o.bill) printBill(o.bill.id).catch((e) => toast(`Bill saved, but printing failed: ${e?.message ?? e}`, 'err'));
+  });
 
-  const items = useMemo(() => {
-    if (!catalog) return [];
-    const term = q.trim().toLowerCase();
-    return catalog.items.filter((m) => (term ? m.name.toLowerCase().includes(term) || m.code.toLowerCase() === term : cat === 'all' || (cat === 'special' ? !!m.is_special : m.category_id === cat)));
-  }, [catalog, cat, q]);
   if (!catalog) return <Loading />;
 
   const lines = Object.entries(cart).map(([id, qty]) => ({ item: catalog.items.find((m) => m.id === Number(id))!, qty })).filter((l) => l.item);
@@ -56,39 +63,21 @@ export default function QuickBill() {
   if (!catalog.items.length) {
     return (
       <div className="page"><div className="empty">
-        <p>Add your items first, with their prices.</p>
-        {can('menu.edit') && <Link className="btn primary" to="/admin/menu"><Icon name="menu" size={16} />Add menu items</Link>}
+        <p>Your menu is empty. Smart Setup adds it in a few minutes.</p>
+        {can('menu.edit') && <Link className="btn primary" to="/setup"><Icon name="wand" size={16} />Open Smart Setup</Link>}
       </div></div>
     );
   }
 
   return (
     <div className="pos" data-tab={tab}>
-      <aside className="pos-cats">
-        <button className={cat === 'all' && !q ? 'active' : ''} onClick={() => { setCat('all'); setQ(''); }}>All items</button>
-        {catalog.items.some((m) => m.is_special) && <button className={cat === 'special' && !q ? 'active' : ''} onClick={() => { setCat('special'); setQ(''); }}>★ Today's specials</button>}
-        {catalog.categories.map((c) => <button key={c.id} className={cat === c.id && !q ? 'active' : ''} onClick={() => { setCat(c.id); setQ(''); }}>{c.name}</button>)}
-      </aside>
-
-      <section className="pos-menu">
-        <div className="row" style={{ marginBottom: 10 }}>
-          <input placeholder="Search item or code…" value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-        <div className="pos-items">
-          {items.map((m) => (
-            <button key={m.id} className={`item-btn ${m.is_veg ? '' : 'non'}`} disabled={!m.available} onClick={() => add(m)}>
-              {cart[m.id] && <span className="q">{cart[m.id]}</span>}
-              <span className="nm">{m.name}</span>
-              <span className="row between"><span className="pr">{rupees(m.price)}</span>{!m.available && <span className="small err">Sold out</span>}</span>
-            </button>
-          ))}
-        </div>
-      </section>
+      <MenuPicker items={catalog.items} categories={catalog.categories} qtyOf={(id) => cart[id] ?? 0} onAdd={(m, n) => add(m, n)} />
 
       <aside className="pos-cart">
         <div className="cart-head">
           <div className="row between">
             <h2>New bill</h2>
+            {waiting.length > 0 && <button className="btn sm special-on" onClick={() => setShowWaiting(true)}>{waiting.length} waiting to pay</button>}
             <Link to="/printer" className="small">{printer ? `🖨 ${printer.name}` : 'Connect printer'}</Link>
           </div>
         </div>
@@ -126,9 +115,21 @@ export default function QuickBill() {
         <button className={`btn ${tab === 'order' ? 'primary' : ''}`} onClick={() => setTab('order')}>Bill · {count} · {rupees(total)}</button>
       </div>
 
+      {showWaiting && (
+        <Modal title="Waiting to pay" onClose={() => setShowWaiting(false)}>
+          {waiting.map((o) => (
+            <div key={o.id} className="card pad stack" style={{ gap: 8 }}>
+              <div className="row between"><b style={{ fontSize: 18 }}>#{o.order_no} {o.customer_name}</b><b>{rupees(o.amount)}</b></div>
+              <div className="small muted">{o.items.map((i) => `${i.qty} × ${i.name}`).join(', ')}{o.kiosk ? ' · from the touch screen' : ''}</div>
+              <div className="row wrap">{METHODS.filter(([m]) => m).map(([m, l]) => <button key={l} className="btn grow" disabled={busy || !can('bill.pay')} onClick={() => settle(o.id, m)}>{l}</button>)}</div>
+            </div>
+          ))}
+        </Modal>
+      )}
       {done?.bill && !wa && (
         <Modal title={`Bill ${done.bill.bill_label}`} onClose={() => setDone(null)} footer={<button className="btn primary" onClick={() => setDone(null)}>Next customer</button>}>
           <div className="code-big" style={{ letterSpacing: 0 }}>{rupees(done.bill.grand_total)}</div>
+          <div className="center small muted">Bill ID {done.bill.bill_code}</div>
           <div className="center muted">{done.bill.status === 'paid' ? `Paid by ${done.bill.payments?.[0]?.method?.toUpperCase() ?? ''}` : 'Not paid yet: settle it later under Bills.'}</div>
           <div className="row">
             <button className="btn grow" onClick={() => run(() => printBill(done.bill!.id))}><Icon name="printer" size={16} />Print again</button>

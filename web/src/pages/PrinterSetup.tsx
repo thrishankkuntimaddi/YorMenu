@@ -8,6 +8,7 @@ import { Link } from 'react-router-dom';
 import { Icon } from '../icons';
 import {
   canPrintDirect, DevicePrinter, getDevicePrinter, listBluetooth, listSystemPrinters, listUsb, printBillOn, setDevicePrinter, supportedKinds, systemPrinterProblem, testTicket,
+  canScanBluetooth, pairBluetooth, scanBluetooth,
 } from '../devicePrinter';
 import type { SystemPrinter } from '../print';
 
@@ -20,7 +21,7 @@ export default function PrinterSetup() {
   const kinds = supportedKinds();
   const [saved, setSaved] = useState<DevicePrinter | null>(getDevicePrinter());
   const [kind, setKind] = useState<DevicePrinter['kind']>(saved?.kind ?? kinds[0] ?? 'bluetooth');
-  const [found, setFound] = useState<{ name: string; address?: string; vendorId?: number; productId?: number }[] | null>(null);
+  const [found, setFound] = useState<{ name: string; address?: string; paired?: boolean; vendorId?: number; productId?: number }[] | null>(null);
   const [pcPrinters, setPcPrinters] = useState<{ printers: SystemPrinter[]; help: string } | null>(null);
   const [host, setHost] = useState(saved?.host ?? '');
   const [mac, setMac] = useState(saved?.mac ?? '');
@@ -52,6 +53,13 @@ export default function PrinterSetup() {
     setFound(null);
     setPcPrinters(null);
   }, 'Printer connected. A test slip was printed.');
+
+  const scan = () => { setFound(null); void run(async () => setFound(await scanBluetooth())); };
+  /** A printer seen nearby is paired first; then the test slip shows that it works. */
+  const pickBluetooth = async (d: { name: string; address?: string; paired?: boolean }) => {
+    if (d.paired === false && !(await run(async () => { await pairBluetooth(d.address!); return true; }))) return;
+    await save({ kind: 'bluetooth', name: d.name, address: d.address });
+  };
 
   const search = () => run(async () => {
     if (kind === 'system') {
@@ -111,7 +119,13 @@ export default function PrinterSetup() {
             </div>
           </div>
 
-          {kind === 'bluetooth' && (
+          {kind === 'bluetooth' && canScanBluetooth() && (
+            <>
+              <div className="muted">Switch the printer on and keep it close. If the phone asks for a PIN, it is usually 0000 or 1234.</div>
+              <button className="btn primary lg" disabled={busy} onClick={scan}><Icon name="bluetooth" size={18} />{busy && !found ? 'Looking nearby… about 12 seconds' : 'Find my printer'}</button>
+            </>
+          )}
+          {kind === 'bluetooth' && !canScanBluetooth() && (
             <>
               <ol className="steps small">
                 <li>Switch on the printer.</li>
@@ -183,15 +197,13 @@ export default function PrinterSetup() {
 
           {found && (
             found.length === 0
-              ? <div className="empty">{kind === 'bluetooth' ? 'No paired printers. Pair it in Bluetooth settings first.' : 'No USB printer found. Check the cable and that the printer is on.'}</div>
+              ? <div className="empty">{kind === 'bluetooth' ? canScanBluetooth() ? 'No printer found nearby. Switch it off and on, and try again. Still nothing? Pair it in the phone’s Bluetooth settings; it then shows here.' : 'No paired printers. Pair it in Bluetooth settings first.' : 'No USB printer found. Check the cable and that the printer is on.'}</div>
               : (
                 <div className="stack">
                   {found.map((d) => (
                     <button key={d.address ?? `${d.vendorId}:${d.productId}`} className="btn block" style={{ justifyContent: 'space-between' }} disabled={busy}
-                      onClick={() => save(kind === 'bluetooth'
-                        ? { kind, name: d.name, address: d.address }
-                        : { kind: 'usb', name: d.name, vendorId: d.vendorId, productId: d.productId })}>
-                      <span>🖨 {d.name}</span><span className="small muted">Connect &amp; test</span>
+                      onClick={() => (kind === 'bluetooth' ? pickBluetooth(d) : save({ kind: 'usb', name: d.name, vendorId: d.vendorId, productId: d.productId }))}>
+                      <span>🖨 {d.name}</span><span className="small muted">{d.paired === false ? 'Pair & test' : 'Connect & test'}</span>
                     </button>
                   ))}
                 </div>

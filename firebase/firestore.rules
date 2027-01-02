@@ -11,7 +11,11 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function memberDoc() { return /databases/$(database)/documents/members/$(request.auth.uid); }
     function me() { return get(memberDoc()).data; }
-    function isMemberOf(rid) { return signedIn() && exists(memberDoc()) && me().active == 1 && me().rid == rid; }
+    /** The right person, whether or not this device is still logged in. */
+    function personOf(rid) { return signedIn() && exists(memberDoc()) && me().active == 1 && me().rid == rid; }
+    /** Device limit: a login token counts only while its sign-in time is on the person's list (see core/devices.ts). */
+    function onThisDevice() { return request.auth.token.auth_time in me().get('session_times', [request.auth.token.auth_time]); }
+    function isMemberOf(rid) { return personOf(rid) && onThisDevice(); }
     function rest(rid) { return get(/databases/$(database)/documents/restaurants/$(string(rid))).data; }
     /** Active member of an active restaurant: needed for all day-to-day data. */
     function staffOf(rid) { return isMemberOf(rid) && rest(rid).active == 1; }
@@ -26,30 +30,92 @@ service cloud.firestore {
     function onlyKeys(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
     function canManage(target) {
       let r = myRole();
-      return r == 'owner' || (r == 'trustee' && target != 'owner') || (r == 'manager' && target in ['cashier', 'server', 'chef', 'cleaner']);
+      return r == 'owner' || (r == 'trustee' && target != 'owner') || (r == 'manager' && target in ['cashier', 'server', 'chef', 'cleaner', 'kiosk']);
     }
     function staffEditor(rid, targetRole) { return hasPerm(rid, 'staff.edit') && canManage(targetRole); }
+    /** A customer touch screen stands in the open, so it can only place orders, never read money or customers. */
+    function personStaffOf(rid) { return staffOf(rid) && myRole() != 'kiosk'; }
+
+    // ---------- subscription (same dates as core/subscription.ts) ----------
+    function day(s) { return timestamp.date(int(s.split('-')[0]), int(s.split('-')[1]), int(s.split('-')[2])); }
+    function until(s, extraDays) { return s != null && request.time < day(s) + duration.value(1 + extraDays, 'd'); }
+    /** Free trial: to its last day. Paid plan: 5 more days. No dates at all: restaurants from before subscriptions. */
+    function subscribed(rid) {
+      let trial = rest(rid).get('trial_ends', null);
+      let paid = rest(rid).get('paid_until', null);
+      return (trial == null && paid == null) || until(trial, rest(rid).get('trial_grace', 5)) || until(paid, 5);
+    }
+
+    // ---------- self sign-up: a new owner creates exactly one shop, all in one go ----------
+    function newShop(rid) {
+      return signedIn() && !exists(memberDoc())
+        && !exists(/databases/$(database)/documents/restaurants/$(string(rid)))
+        && getAfter(/databases/$(database)/documents/signups/$(request.auth.uid)).data.rid == rid
+        && getAfter(/databases/$(database)/documents/restaurants/$(string(rid))).data.signup_uid == request.auth.uid;
+    }
+    function trialDays() {
+      let p = /databases/$(database)/documents/platform_settings/billing;
+      return exists(p) && get(p).data.get('v', 1) == 2 ? get(p).data.trialDays : 7;
+    }
 
     // ---------- logins ----------
     match /members/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || isPlatform() || staffOf(resource.data.rid));
-      allow create: if isPlatform() || staffEditor(request.resource.data.rid, request.resource.data.role);
+      allow create: if isPlatform()
+        || (staffEditor(request.resource.data.rid, request.resource.data.role) && request.resource.data.get('session_times', []).size() == 0)
+        || (request.auth.uid == uid && newShop(request.resource.data.rid) && request.resource.data.role == 'owner'
+            && request.resource.data.active == 1 && request.resource.data.session_times.size() <= 1);
+      // Whoever manages a person may log their devices out, but not add any.
       allow update: if isPlatform()
         || (request.resource.data.rid == resource.data.rid && staffEditor(resource.data.rid, resource.data.role)
-            && canManage(request.resource.data.role));
+            && canManage(request.resource.data.role) && addedSessions().size() == 0 && keepsList())
+        || (ownDevices(uid) && 'session_times' in request.resource.data);
+      /** Without the list a login counts as an old one, which has no limit. */
+      function keepsList() { return 'session_times' in request.resource.data || !('session_times' in resource.data); }
+      function addedSessions() {
+        return request.resource.data.get('session_times', []).toSet().difference(resource.data.get('session_times', []).toSet());
+      }
+      /** Signing in or out on a device: only with the password just entered, and never more devices than allowed. */
+      function ownDevices(uid) {
+        let now = request.auth.token.auth_time;
+        let fresh = request.time.toMillis() / 1000 - now < 600;
+        return signedIn() && request.auth.uid == uid && resource.data.active == 1 && onlyKeys(['sessions', 'session_times'])
+          && (fresh || now in resource.data.get('session_times', [now]))
+          && addedSessions().hasOnly([now]) && (addedSessions().size() == 0 || fresh)
+          && (addedSessions().size() == 0 || request.resource.data.session_times.size() <= rest(resource.data.rid).get('device_limit', 10));
+      }
     }
     // CODE_username → private login email. Readable so the login screen can work.
     match /logins/{key} {
       allow get: if true;
-      allow create, update: if isPlatform() || hasPerm(request.resource.data.rid, 'staff.edit');
+      allow create: if isPlatform() || staffLogin() || (newShop(request.resource.data.rid) && ofRestaurant(shopAfter(request.resource.data.rid).code));
+      allow update: if isPlatform()
+        || (staffLogin() && resource.data.rid == request.resource.data.rid && resource.data.get('user_id', request.resource.data.user_id) == request.resource.data.user_id);
+      function shopAfter(rid) { return getAfter(/databases/$(database)/documents/restaurants/$(string(rid))).data; }
+      function ofRestaurant(code) { return key[0:code.size() + 1] == code + '_'; }
+      /** Only names of one's own restaurant, and only for people one may manage. */
+      function staffLogin() {
+        let rid = request.resource.data.rid;
+        return staffEditor(rid, getAfter(/databases/$(database)/documents/restaurants/$(string(rid))/users/$(string(request.resource.data.user_id))).data.role)
+          && ofRestaurant(rest(rid).code);
+      }
     }
     match /restaurant_codes/{code} {
       allow get: if true;
-      allow create: if isPlatform();
+      allow create: if isPlatform() || (code.matches('[A-Z0-9]{5}') && newShop(request.resource.data.rid)
+        && getAfter(/databases/$(database)/documents/restaurants/$(string(request.resource.data.rid))).data.code == code);
+    }
+    // One free trial per mobile number. Not readable, so nobody can look up who uses YorMenu.
+    match /trial_phones/{mobile} {
+      allow create: if signedIn() && mobile.matches('[0-9]{10}') && request.resource.data.uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/signups/$(request.auth.uid)).data.mobile == mobile
+        && newShop(getAfter(/databases/$(database)/documents/signups/$(request.auth.uid)).data.rid);
+      allow read, delete: if isPlatform();
     }
     match /qr_tokens/{token} {
       allow get: if true;
-      allow create, update: if isPlatform() || hasPerm(request.resource.data.rid, 'tables.edit');
+      allow create: if isPlatform() || hasPerm(request.resource.data.rid, 'tables.edit');
+      allow update: if isPlatform() || (resource.data.rid == request.resource.data.rid && hasPerm(resource.data.rid, 'tables.edit'));
       allow delete: if isPlatform() || hasPerm(resource.data.rid, 'tables.edit');
     }
     // Running numbers (tickets, restaurants): can only go up by one.
@@ -99,11 +165,23 @@ service cloud.firestore {
 
     // ---------- one restaurant ----------
     match /restaurants/{rid} {
-      allow get: if isMemberOf(int(rid)) || isPlatform();
-      allow list, create: if isPlatform();
+      allow get: if personOf(int(rid)) || isPlatform();
+      allow list: if isPlatform();
+      allow create: if isPlatform() || (newShop(int(rid)) && freshTrial());
+      function freshTrial() {
+        let d = request.resource.data;
+        return d.id == int(rid) && d.active == 1 && d.plan_id == 'trial' && d.paid_until == null && d.trial_ends is string
+          && day(d.trial_ends) <= request.time + duration.value(trialDays(), 'd')
+          && d.bill_seq == 0 && d.device_limit <= 3
+          && getAfter(/databases/$(database)/documents/restaurant_codes/$(d.code)).data.rid == int(rid)
+          && getAfter(/databases/$(database)/documents/trial_phones/$(d.phone)).data.uid == request.auth.uid
+          && getAfter(memberDoc()).data.rid == int(rid);
+      }
       allow update: if isPlatform()
         || (staffOf(int(rid)) && onlyKeys(['bill_seq', 'kot_seq', 'kot_seq_date', 'order_seq', 'order_seq_date']))
         || (hasPerm(int(rid), 'settings.edit') && onlyKeys(['name', 'address', 'phone', 'gstin', 'settings']))
+        || (staffOf(int(rid)) && myRole() == 'owner' && onlyKeys(['device_limit'])
+            && request.resource.data.device_limit is int && request.resource.data.device_limit >= 1 && request.resource.data.device_limit <= 10)
         || (hasPerm(int(rid), 'permissions.edit') && onlyKeys(['permissions', 'perms']) && safeMatrix(int(rid)));
 
       /** Owners/trustees edit the matrix freely; managers only for floor staff, and only add what they have. */
@@ -118,6 +196,7 @@ service cloud.firestore {
           && after.get('server', []).toSet().difference(before.get('server', []).toSet()).hasOnly(mine)
           && after.get('chef', []).toSet().difference(before.get('chef', []).toSet()).hasOnly(mine)
           && after.get('cleaner', []).toSet().difference(before.get('cleaner', []).toSet()).hasOnly(mine)
+          && after.get('kiosk', []).toSet().difference(before.get('kiosk', []).toSet()).hasOnly(['kiosk.order'])
         );
       }
 
@@ -125,6 +204,7 @@ service cloud.firestore {
       match /public/{doc} {
         allow get: if true;
         allow write: if isPlatform() || hasPerm(int(rid), 'settings.edit');
+        allow create: if newShop(int(rid));
       }
       // Platform admins (support mode) may set up menu, tables and staff when an owner asks.
       match /menu_categories/{id} {
@@ -137,9 +217,20 @@ service cloud.firestore {
         allow update: if hasPerm(int(rid), 'menu.edit') || isPlatform() || (hasPerm(int(rid), 'menu.availability') && onlyKeys(['available']));
       }
 
+      // Food photos, small enough to keep in the database. Guests see them on the QR menu.
+      match /menu_images/{id} {
+        allow get: if true;
+        allow list: if staffOf(int(rid)); // the owner's backup
+        allow create, update: if (hasPerm(int(rid), 'menu.edit') || isPlatform())
+          && request.resource.data.keys().hasOnly(['id', 'v', 'data', 'restaurant_id']) && request.resource.data.data.size() < 120000
+          && request.resource.data.data.matches('data:image/(jpeg|webp|png);base64,.*');
+        allow delete: if hasPerm(int(rid), 'menu.edit') || isPlatform();
+      }
+
       match /users/{id} {
         allow read: if staffOf(int(rid)) || isPlatform();
-        allow create: if isPlatform() || staffEditor(int(rid), request.resource.data.role);
+        allow create: if isPlatform() || staffEditor(int(rid), request.resource.data.role)
+          || (newShop(int(rid)) && request.resource.data.role == 'owner' && request.resource.data.auth_uid == request.auth.uid);
         allow update: if isPlatform()
           || (staffEditor(int(rid), resource.data.role) && canManage(request.resource.data.role))
           || (staffOf(int(rid)) && resource.data.auth_uid == request.auth.uid && onlyKeys(['lang', 'last_login_at']));
@@ -154,22 +245,26 @@ service cloud.firestore {
         allow update: if hasPerm(int(rid), 'tables.edit') || isPlatform() || (staffOf(int(rid)) && onlyKeys(['live_order_id', 'needs_cleaning']));
       }
       match /orders/{id} {
-        allow read, create, update: if staffOf(int(rid));
+        allow get, update: if staffOf(int(rid));
+        allow list: if personStaffOf(int(rid));
+        allow create: if staffOf(int(rid)) && subscribed(int(rid));
       }
       match /bills/{id} {
-        allow read: if staffOf(int(rid));
-        allow create, update: if hasPerm(int(rid), 'bill.generate') || hasPerm(int(rid), 'bill.pay') || hasPerm(int(rid), 'bill.void')
+        allow read: if personStaffOf(int(rid));
+        allow create: if hasPerm(int(rid), 'bill.generate') && subscribed(int(rid));
+        allow update: if hasPerm(int(rid), 'bill.generate') || hasPerm(int(rid), 'bill.pay') || hasPerm(int(rid), 'bill.void')
           || hasPerm(int(rid), 'order.cancel') || hasPerm(int(rid), 'bill.whatsapp');
       }
       match /cleaning_tasks/{id} {
-        allow read, create, update: if staffOf(int(rid));
+        allow read, create, update: if personStaffOf(int(rid));
         allow delete: if hasPerm(int(rid), 'tables.edit');
       }
       match /print_jobs/{id} {
-        allow read, create, update: if staffOf(int(rid));
+        allow create: if staffOf(int(rid));
+        allow read, update: if personStaffOf(int(rid));
       }
       match /guest_requests/{id} {
-        allow read, update: if staffOf(int(rid));
+        allow read, update: if personStaffOf(int(rid));
         allow delete: if hasPerm(int(rid), 'tables.edit');
         // Guests (no login) may only ask, for the table their QR code belongs to.
         allow create: if request.resource.data.status == 'pending'
@@ -196,24 +291,27 @@ service cloud.firestore {
       }
     }
 
-    // Self sign-up: a new owner's request and document photos, checked by a platform admin.
+    // Self sign-up. 'active': the shop was created with it and the trial is running; a platform admin
+    // looks at it afterwards. 'pending': requests from older app versions, which wait for approval.
     match /signups/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || isPlatform());
       allow list, update: if isPlatform();
       allow create: if signedIn() && request.auth.uid == uid
-        && request.resource.data.uid == uid && request.resource.data.status == 'pending'
-        && request.resource.data.code == null && request.resource.data.rid == null;
+        && request.resource.data.uid == uid
+        && ((request.resource.data.status == 'pending' && request.resource.data.code == null && request.resource.data.rid == null)
+          || (request.resource.data.status == 'active' && newShop(request.resource.data.rid)));
       match /files/{n} {
         allow read: if signedIn() && (request.auth.uid == uid || isPlatform());
         allow create: if signedIn() && request.auth.uid == uid && request.resource.data.data.size() < 1000000
           && exists(/databases/$(database)/documents/signups/$(uid))
-          && get(/databases/$(database)/documents/signups/$(uid)).data.status == 'pending';
+          && get(/databases/$(database)/documents/signups/$(uid)).data.status in ['pending', 'active'];
       }
     }
     // Subscription payments: the owner reports a UPI payment; a platform admin confirms it.
     match /subscription_payments/{id} {
       allow get, list: if isPlatform() || staffOf(resource.data.rid);
-      allow create: if hasPerm(request.resource.data.rid, 'settings.edit') && request.resource.data.status == 'pending';
+      allow create: if hasPerm(request.resource.data.rid, 'settings.edit') && request.resource.data.status == 'pending'
+        && request.resource.data.reviewed_at == null;
       allow update: if isPlatform();
     }
 

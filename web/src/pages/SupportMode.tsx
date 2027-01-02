@@ -9,7 +9,7 @@ import TablesAdmin from './TablesAdmin';
 import Staff from './Staff';
 
 const PERMS = ['menu.edit', 'menu.availability', 'tables.edit', 'staff.view', 'staff.edit'];
-const ROLES: Role[] = ['owner', 'trustee', 'manager', 'cashier', 'server', 'chef', 'cleaner'];
+const ROLES: Role[] = ['owner', 'trustee', 'manager', 'cashier', 'server', 'chef', 'cleaner', 'kiosk'];
 
 /**
  * A platform admin sets up one restaurant's menu, tables and staff (when the owner asks),
@@ -37,7 +37,7 @@ export default function SupportMode({ rest, adminName, onExit }: {
     } as unknown as Me;
     return {
       me, loading: false, can: (p: string) => PERMS.includes(p),
-      login: async () => {}, logout: onExit, refresh: async () => {},
+      login: async () => {}, enter: async () => {}, logout: onExit, refresh: async () => {},
     };
   }, [rest, adminName, onExit]);
 

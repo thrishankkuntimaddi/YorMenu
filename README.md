@@ -61,6 +61,19 @@ Full setup, logins and demo: **[docs/SETUP.md](docs/SETUP.md)**.
 - **Platform support mode**: platform admins can set up a restaurant's menu, tables and staff (never orders or bills).
 - Bills shared on WhatsApp as a picture, alerts for each role, phone/tablet layouts, Android back button, app update notices.
 
+## New in 1.1
+
+- **7-day free trial** that starts the moment a shop signs up; then **Stall** ₹499 a month / ₹4,999 a year, or **Restaurant** ₹999 a month / ₹9,999 a year (editable in the platform console). The platform admin checks new shops afterwards (*New shops*).
+- **Three ways to order**: list, food pictures, or item codes on a keypad (`12 × 3`). Default in Settings, each device can switch.
+- **Customer touch screen** (`/kiosk`): customers order from pictures, get a number and pay at the counter. Locked until staff enter a password; the *Customer touch screen* role can do nothing else.
+- **Smart Setup** (`/setup`): ready-made menus, paste a menu, Excel/CSV, table plans, printer and staff logins.
+- **Bill ID** (`YYMMDD-number`, like `270102-152`): search by ID, number, number range, phone, name, date, amount, payment. *Reports → Bill by bill*.
+- **Device limit per login**, list of logged-in devices, remote logout, stronger passwords.
+- **Bluetooth printers** are found and paired inside the Android app (needs the new app).
+- **Restaurants made before 1.1 keep working as they did**: no device limit, no Bill ID on printed bills, list ordering, until their owner turns these on in Settings.
+
+Deploy the security rules before (or together with) the website: `npm run deploy` does both.
+
 ## Roles
 
 | Role | Sees |
@@ -71,6 +84,7 @@ Full setup, logins and demo: **[docs/SETUP.md](docs/SETUP.md)**.
 | Server | Floor, orders, guest requests, cleaning requests. No bills list, reports, staff or settings |
 | Kitchen | KOT screen; can mark dishes sold out |
 | Cleaning crew | Cleaning list |
+| Customer touch screen | Only the ordering screen for customers |
 | Platform admin | Creates/suspends restaurants, verifies licences, answers support. Never sees orders, bills or customers |
 
 These are the defaults. The owner can change them in **Permissions**.

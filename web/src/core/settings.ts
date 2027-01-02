@@ -19,11 +19,15 @@ export const settingsSchema = z.object({
   serviceChargePct: z.number().min(0).max(100).default(0),
   roundOff: z.boolean().default(true),
   billPrefix: z.string().max(10).default(''),
+  /** Print the searchable Bill ID under the bill number. On for new shops; older ones keep the bill they know until they turn it on. */
+  printBillId: z.boolean().default(false),
   billFooter: z.string().max(200).default('Thank you! Visit again.'),
   autoCleaning: z.boolean().default(true),
   qrOrdering: z.boolean().default(true),
   /** restaurant: tables, kitchen, QR. counter: small shop / food stall: just quick bills (no tables, no kitchen). */
   businessMode: z.enum(['restaurant', 'counter']).default('restaurant'),
+  /** How staff pick items, unless a device chose its own: a plain list, food pictures, or item codes on a keypad. */
+  orderStyle: z.enum(['list', 'pictures', 'codes']).default('list'),
   serversSeeAllTables: z.boolean().default(true),
   brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#b91c1c'),
   language: z.enum(['en', 'te', 'hi']).default('en'),
@@ -40,7 +44,13 @@ export type Settings = z.infer<typeof settingsSchema>;
 export function parseSettings(json: string | null | undefined): Settings {
   let raw: unknown = {};
   try { raw = JSON.parse(json || '{}'); } catch { /* fall back to defaults */ }
-  const r = settingsSchema.safeParse(raw);
+  let r = settingsSchema.safeParse(raw);
+  if (!r.success && raw && typeof raw === 'object') {
+    // One value that can't be read must not take the others with it: saving the settings screen would then lose them all.
+    const good = { ...raw } as Record<string, unknown>;
+    for (const i of r.error.issues) if (i.path.length) delete good[String(i.path[0])];
+    r = settingsSchema.safeParse(good);
+  }
   return r.success ? r.data : settingsSchema.parse({});
 }
 

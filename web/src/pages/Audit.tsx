@@ -105,7 +105,7 @@ export default function Audit() {
       </div>
       {!rows.length ? <Loading error={error} /> : (
         <div className="card table-wrap">
-          <table className="list">
+          <table className="list log-rows">
             <thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr></thead>
             <tbody>{shown.map((r) => {
               const text = describe(r, parse(r.details), billPrefix);
